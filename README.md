@@ -12,12 +12,12 @@ patches to the [GCC static analyzer](https://gcc.gnu.org/wiki/StaticAnalyzer)
 $ ./bin/gab suites
 config: /home/dmalcolm/coding/gcc-analyzer-benchmarks/config.json
 
-  benchproctor-c      1140 tests   570 vulnerable   19 categories     0 with line truth   v2026.11.19.1+g23a5f7bd
-                     /home/dmalcolm/coding/BenchProctor
-  castle-c250          250 tests   150 vulnerable   25 categories   150 with line truth   v1.2+gc7391c9
-                     /home/dmalcolm/coding/CASTLE-Benchmark
-  itc                   72 tests    49 vulnerable    9 categories    70 with line truth   v2022-03-29T11:22:37-04:00
-                     /home/dmalcolm/coding/2016-09-12-itc-benchmarks-unzipped
+  benchproctor-c      1140 cases   1140 variants   1140 expectations (570 fail, 570 pass)   19 categories  [fast]  v2026.11.19.1+g23a5f7bd
+                     /home/dmalcolm/coding/benchmark-suites/BenchProctor
+  castle-c250          250 cases    250 variants    250 expectations (150 fail, 100 pass)   25 categories  [fast]  v1.2+gafce0a3
+                     /home/dmalcolm/coding/benchmark-suites/CASTLE-Benchmark
+  itc                  100 cases    100 variants   1804 expectations (1214 fail, 590 pass)    9 categories  [fast]  v2022-03-29T11:22:37-04:00
+                     /home/dmalcolm/coding/benchmark-suites/2016-09-12-itc-benchmarks-unzipped
 ```
 
 See CITATIONS.md for more details of which 3rd-party suites this can run.
