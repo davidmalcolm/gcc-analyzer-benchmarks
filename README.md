@@ -39,10 +39,15 @@ Requirements
 * runs automatically
 
 * doesn't take "too long" to run (it's currently taking me ~3 hours
-of testing to validate a set of patches).
+of testing to validate a set of patches, so I don't want to add too
+much to that).
+
+* runnable on my laptop on working-copy builds of GCC
 
 * runnable on my bootstrap builds (which I do on an aarch64 machine in
-the compile farm, rather than my laptop)
+the compile farm)
+
+* runnable on locked-down machines that don't have network access
 
 * parallelizable (my test box has 64 cores iirc)
 
