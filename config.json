@@ -44,13 +44,13 @@
 
   "suites": {
     "benchproctor-c": {
-      "path": "${HOME}/coding/BenchProctor"
+      "path": "${HOME}/coding/benchmark-suites/BenchProctor"
     },
     "castle-c250": {
-	"path": "${HOME}/coding/CASTLE-Benchmark"
+	"path": "${HOME}/coding/benchmark-suites/CASTLE-Benchmark"
     },
     "itc": {
-      "path": "${HOME}/coding/2016-09-12-itc-benchmarks-unzipped"
+      "path": "${HOME}/coding/benchmark-suites/2016-09-12-itc-benchmarks-unzipped"
     }
   },
 
