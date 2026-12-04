@@ -34,9 +34,16 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence
 
 Matcher = Callable[[dict, Sequence[int]], bool]
+
+#: SARIF's word for "a flaw is here"; see gab.model.
+FAIL_KIND = "fail"
+
+#: A variant that could not run at all.
+SKIPPED = "skipped"
 
 _NUM_CHUNK = re.compile(r"(\d+)")
 
@@ -110,33 +117,45 @@ class Verdict:
 
 
 def classify(record: dict, matcher: Matcher) -> Verdict:
-    gt = record.get("ground_truth") or {}
+    """Roll a variant record up to a single verdict.
+
+    Scoring proper is per expectation (`score_variants`); this is the
+    record-level summary that `gab diff` compares, where the question
+    is "did this test case get better or worse" rather than "how did
+    each site fare".  A variant counts as detected if any of its
+    `fail` expectations was matched, and as a false positive if any of
+    its `pass` expectations was.
+    """
     status = record.get("status", "ok")
-    vulnerable = bool(gt.get("vulnerable"))
-    category = gt.get("category")
+    category = record.get("category")
+    expectations = record.get("expectations") or []
+    vulnerable = any(e.get("kind", FAIL_KIND) == FAIL_KIND
+                     for e in expectations)
     findings = analyzer_findings(record)
 
-    if status in BAD_STATUSES:
-        return Verdict(record["name"], category, vulnerable, status,
-                       "excluded", len(findings))
+    if status == SKIPPED or status in BAD_STATUSES:
+        return Verdict(record.get("name", "?"), category, vulnerable,
+                       status, "excluded", len(findings))
 
-    lines = gt.get("lines") or []
-    if vulnerable:
-        if lines:
-            matched = [f for f in findings if matcher(f, lines)]
+    matched, unmatched = [], []
+    outcome = "TN"
+    for exp in expectations:
+        hit = expectation_matched(exp, findings, matcher)
+        if exp.get("kind", FAIL_KIND) == FAIL_KIND:
+            if hit:
+                matched.extend(hit)
+                outcome = "TP"
+            elif outcome != "TP":
+                outcome = "FN"
         else:
-            # No line-level truth (BenchProctor): fall back to file level.
-            matched = list(findings)
-        unmatched = [f for f in findings if f not in matched]
-        outcome = "TP" if matched else "FN"
-    else:
-        # Any report on a clean file is a false positive.
-        matched = []
-        unmatched = list(findings)
+            if hit:
+                unmatched.extend(hit)
+                if outcome in ("TN",):
+                    outcome = "FP"
+    if not expectations:
         outcome = "FP" if findings else "TN"
-
-    return Verdict(record["name"], category, vulnerable, status, outcome,
-                   len(findings), matched, unmatched)
+    return Verdict(record.get("name", "?"), category, vulnerable, status,
+                   outcome, len(findings), matched, unmatched)
 
 
 @dataclass
@@ -198,6 +217,9 @@ class Report:
     verdicts: List[Verdict]
     scope: dict
     excluded: List[Verdict]
+    skipped: List[Verdict] = field(default_factory=list)
+    """Variants that could not run: unmet dependency, unsupported
+    language version.  Excluded from the matrix, always reported."""
 
     @property
     def macro(self) -> dict:
@@ -231,6 +253,9 @@ class Report:
             "excluded": [
                 {"name": v.name, "status": v.status} for v in self.excluded
             ],
+            "skipped": [
+                {"name": v.name, "reason": v.status} for v in self.skipped
+            ],
         }
 
 
@@ -240,13 +265,71 @@ def score(
     categories: Optional[Sequence[str]] = None,
     skip_categories: Optional[Sequence[str]] = None,
 ) -> Report:
+    """Deprecated name for `score_variants`."""
+    return score_variants(records, matcher_name, categories,
+                          skip_categories)
+
+
+def compare_matchers(records: Sequence[dict], **kwargs) -> Dict[str, Counts]:
+    """Every matching rule's confusion matrix, for seeing how much the
+    choice of rule is driving the headline number."""
+    return {name: score(records, name, **kwargs).overall for name in MATCHERS}
+
+
+# -- the new model: scoring per expectation ------------------------------
+
+def expectation_matched(expectation: dict, findings: Sequence[dict],
+                        matcher: Matcher) -> List[dict]:
+    """Findings that satisfy an expectation.
+
+    `locations` are alternatives: a finding at any of them counts.  An
+    expectation with no location is a claim about the whole variant,
+    satisfied by any analyzer finding.
+    """
+    lines = [l["line"] for l in expectation.get("locations") or []
+             if l.get("line") is not None]
+    files = {Path(l["file"]).name
+             for l in expectation.get("locations") or [] if l.get("file")}
+
+    out = []
+    for f in findings:
+        if files:
+            uri = f.get("uri") or ""
+            if uri and Path(uri).name not in files:
+                continue
+        if lines and not matcher(f, lines):
+            continue
+        out.append(f)
+    return out
+
+
+def classify_expectation(expectation: dict, findings: Sequence[dict],
+                         matcher: Matcher) -> str:
+    """TP / FP / FN / TN for one expectation.
+
+        kind=fail, matched   -> TP      unmatched -> FN
+        kind=pass, matched   -> FP      unmatched -> TN
+    """
+    hit = bool(expectation_matched(expectation, findings, matcher))
+    if expectation.get("kind", "fail") == "fail":
+        return "TP" if hit else "FN"
+    return "FP" if hit else "TN"
+
+
+def score_variants(records: Sequence[dict],
+                   matcher_name: str = DEFAULT_MATCHER,
+                   categories: Optional[Sequence[str]] = None,
+                   skip_categories: Optional[Sequence[str]] = None) -> "Report":
+    """Score records written in the variant model.
+
+    One record per variant; each carries its expectations and the
+    findings pooled from all of its commands.
+    """
     try:
         matcher = MATCHERS[matcher_name]
     except KeyError:
-        raise KeyError(
-            f"unknown matcher {matcher_name!r}; "
-            f"known: {', '.join(MATCHERS)}"
-        ) from None
+        raise KeyError(f"unknown matcher {matcher_name!r}; "
+                       f"known: {', '.join(MATCHERS)}") from None
 
     keep = set(categories) if categories else None
     drop = set(skip_categories) if skip_categories else set()
@@ -255,39 +338,57 @@ def score(
     by_category: Dict[str, Counts] = {}
     verdicts: List[Verdict] = []
     excluded: List[Verdict] = []
+    skipped: List[Verdict] = []
     n_in_scope = 0
 
     for rec in records:
-        cat = (rec.get("ground_truth") or {}).get("category")
+        cat = rec.get("category")
         if keep is not None and cat not in keep:
             continue
         if cat in drop:
             continue
         n_in_scope += 1
-        v = classify(rec, matcher)
-        verdicts.append(v)
-        overall.add(v.outcome)
-        bucket = by_category.setdefault(cat or "(uncategorised)", Counts())
-        bucket.add(v.outcome)
-        if not v.scored:
+
+        name = rec.get("name", "?")
+        status = rec.get("status", "ok")
+        findings = [f for f in rec.get("findings") or []
+                    if f.get("analyzer") and not f.get("meta")]
+
+        if status == SKIPPED:
+            v = Verdict(name, cat, False, status, "excluded",
+                        len(findings))
+            skipped.append(v)
+            verdicts.append(v)
+            overall.excluded += 1
+            by_category.setdefault(cat or "(uncategorised)",
+                                   Counts()).excluded += 1
+            continue
+        if status in BAD_STATUSES:
+            v = Verdict(name, cat, False, status, "excluded", len(findings))
             excluded.append(v)
+            verdicts.append(v)
+            overall.excluded += 1
+            by_category.setdefault(cat or "(uncategorised)",
+                                   Counts()).excluded += 1
+            continue
 
-    return Report(
-        matcher=matcher_name,
-        overall=overall,
-        by_category=by_category,
-        verdicts=verdicts,
-        excluded=excluded,
-        scope={
-            "categories": sorted(keep) if keep else None,
-            "skip_categories": sorted(drop) if drop else None,
-            "n_tests_scored": n_in_scope,
-            "n_tests_available": len(records),
-        },
-    )
+        bucket = by_category.setdefault(cat or "(uncategorised)", Counts())
+        for exp in rec.get("expectations") or []:
+            outcome = classify_expectation(exp, findings, matcher)
+            overall.add(outcome)
+            bucket.add(outcome)
+            verdicts.append(Verdict(
+                f"{name}#{exp.get('id', '?')}",
+                exp.get("category") or cat,
+                exp.get("kind", "fail") == "fail",
+                status, outcome, len(findings)))
 
-
-def compare_matchers(records: Sequence[dict], **kwargs) -> Dict[str, Counts]:
-    """Every matching rule's confusion matrix, for seeing how much the
-    choice of rule is driving the headline number."""
-    return {name: score(records, name, **kwargs).overall for name in MATCHERS}
+    report = Report(
+        matcher=matcher_name, overall=overall, by_category=by_category,
+        verdicts=verdicts, excluded=excluded,
+        scope={"categories": sorted(keep) if keep else None,
+               "skip_categories": sorted(drop) if drop else None,
+               "n_tests_scored": n_in_scope,
+               "n_tests_available": len(records)})
+    report.skipped = skipped
+    return report

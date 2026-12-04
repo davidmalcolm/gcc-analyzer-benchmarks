@@ -28,7 +28,9 @@ import textwrap
 from pathlib import Path
 from typing import List, Optional
 
-from gab.suite import Suite, TestCase, register
+from gab.model import (FAIL, PASS, Command, Expectation, Location,
+                       TestCase, Variant, single_file_case)
+from gab.suite import Suite, register
 
 # Markers a synthetic source file can carry to steer the stub compiler.
 MARK_FINDING = "GAB_EMIT_FINDING"     # emit an analyzer finding at a line
@@ -210,17 +212,17 @@ class SyntheticSuite(Suite):
     def version(self) -> str:
         return self._data["version"]
 
-    def tests(self) -> List[TestCase]:
+    def test_cases(self) -> List[TestCase]:
         return [
-            TestCase(
+            single_file_case(
                 suite=self.name,
                 name=t["name"],
                 source=self.root / "src" / f"{t['name']}.c",
-                compile_args=("-std=c11",),
                 vulnerable=t["vulnerable"],
                 cwe=t["cwe"],
                 category=t["category"],
-                lines=tuple(t["lines"]),
+                lines=t["lines"],
+                compile_args=("-std=c11",),
             )
             for t in self._data["tests"]
         ]
@@ -247,35 +249,58 @@ def make_config(tmp: Path, suite_root: Path, compiler: Path,
 
 def make_record(name: str, *, vulnerable=True, category="leak", cwe=401,
                 lines=(5,), findings=(), status="ok", wall=0.1,
-                maxrss=30000, argv=("cc", "x.c")) -> dict:
-    """One results.jsonl record, built directly rather than by running."""
+                maxrss=30000, argv=("cc", "x.c"), expectations=None,
+                skip_reason=None) -> dict:
+    """One results.jsonl record in the variant model.
+
+    The keyword arguments describe the common single-expectation
+    shape, so existing tests read unchanged: a vulnerable case becomes
+    one `fail` expectation over `lines`, a clean one a `pass`
+    expectation over the whole variant.  Pass `expectations=` directly
+    for anything richer.
+    """
+    source = f"/tmp/{name}.c"
+    findings = [dict(f, uri=f.get("uri") or source) for f in findings]
+    if expectations is None:
+        if vulnerable:
+            exp = Expectation(
+                kind=FAIL, cwe=cwe, category=category,
+                locations=tuple(Location(source, n) for n in lines))
+        else:
+            exp = Expectation(kind=PASS, cwe=cwe, category=category)
+        expectations = [exp.as_dict()]
     return {
         "name": name,
+        "test_case": name,
+        "variant": "",
         "suite": "synthetic",
-        "source": f"/tmp/{name}.c",
-        "ground_truth": {"vulnerable": vulnerable, "category": category,
-                         "cwe": cwe, "lines": list(lines)},
+        "category": category,
         "status": status,
-        "exit_code": 0 if status == "ok" else 1,
-        "signal": 11 if status == "ice" else None,
-        "wall_time": wall,
-        "user_time": wall * 0.8,
-        "sys_time": wall * 0.2,
-        "maxrss_kb": maxrss,
+        "skip_reason": skip_reason,
+        "expectations": list(expectations),
+        "commands": [{
+            "label": name, "argv": list(argv),
+            "status": status,
+            "exit_code": 0 if status == "ok" else 1,
+            "signal": 11 if status == "ice" else None,
+            "sarif": f"sarif/{name}.sarif", "log": None,
+            "findings": list(findings), "invocation": {},
+            "wall_time": wall, "user_time": wall * 0.8,
+            "sys_time": wall * 0.2, "maxrss_kb": maxrss,
+        }],
         "findings": list(findings),
         "n_analyzer_findings": sum(
             1 for f in findings if f.get("analyzer") and not f.get("meta")),
         "too_complex": any(f.get("meta") for f in findings),
-        "invocation": {},
-        "sarif": f"sarif/{name}.sarif",
-        "log": None,
-        "error": None,
-        "argv": list(argv),
+        "wall_time": wall,
+        "user_time": wall * 0.8,
+        "sys_time": wall * 0.2,
+        "maxrss_kb": maxrss,
     }
 
 
 def make_finding(rule="-Wanalyzer-malloc-leak", cwe=401, line=5,
-                 path_lines=(), meta=False) -> dict:
+                 path_lines=(), meta=False, uri=None) -> dict:
     return {
         "rule": rule,
         "analyzer": rule.startswith("-Wanalyzer-"),
@@ -285,7 +310,10 @@ def make_finding(rule="-Wanalyzer-malloc-leak", cwe=401, line=5,
         "kind": rule.replace("-Wanalyzer-", ""),
         "line": line,
         "column": 3,
-        "uri": "x.c",
+        # Left None so make_record can point it at the record's own
+        # source; expectations match findings by file, so the two have
+        # to agree the way they do in a real run.
+        "uri": uri,
         "path_lines": list(path_lines),
         "message": f"synthetic {rule}",
     }
@@ -303,8 +331,9 @@ def write_run(path: Path, records, *, toolchain_name="before",
         for r in records:
             f.write(json.dumps(r, sort_keys=True) + "\n")
     manifest = {
+        "kind": "run",
         "gab_version": "test",
-        "schema": 1,
+        "schema": 2,
         "started": 0,
         "n_tests": len(records),
         "jobs": 1,
@@ -324,8 +353,10 @@ def write_run(path: Path, records, *, toolchain_name="before",
             "git": ({"gcc_descr": gcc_descr, "head": "deadbeef",
                      "branch": "b", "dirty": False} if gcc_descr else None),
         },
-        "suite": {"name": suite_name, "version": "test-1.0",
-                  "content_hash": content_hash, "cwe_parents": {}},
+        "suite": {"name": suite_name, "adapter": suite_name,
+                  "version": "test-1.0", "speed": "fast",
+                  "content_hash": content_hash, "cwe_parents": {},
+                  "out_of_scope_categories": [], "cwe_names": {}},
         "host": {"hostname": "testhost", "cpus": 1},
         "totals": {},
     }

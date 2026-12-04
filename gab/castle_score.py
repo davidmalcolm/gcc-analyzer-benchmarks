@@ -190,9 +190,12 @@ def castle_score(records: Sequence[dict], detect: str = "cwe") -> CastleResult:
             excluded.append(name)
             continue
 
-        gt = rec.get("ground_truth") or {}
-        vulnerable = bool(gt.get("vulnerable"))
-        cwe = gt.get("cwe")
+        # CASTLE is one expectation per test case, so the first one
+        # carries the verdict and the CWE.
+        exps = rec.get("expectations") or []
+        exp = exps[0] if exps else {}
+        vulnerable = exp.get("kind", "pass") == "fail"
+        cwe = exp.get("cwe")
         findings = analyzer_findings(rec)
         n = len(findings)
         if detect == "cwe-related":
@@ -204,7 +207,9 @@ def castle_score(records: Sequence[dict], detect: str = "cwe") -> CastleResult:
             correct = (vulnerable and cwe is not None
                        and cwe in reported_cwes(rec))
         else:
-            lines = gt.get("lines") or []
+            lines = [l.get("line")
+                     for l in (exp.get("locations") or [])
+                     if l.get("line") is not None]
             correct = vulnerable and any(
                 matcher(f, lines) if lines else True for f in findings)
 

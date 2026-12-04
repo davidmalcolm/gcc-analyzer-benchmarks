@@ -56,6 +56,16 @@ tr.oos { background: #8882; }
 tr.oos > td:first-child { border-left: 3px solid #8887;
                           padding-left: 0.45rem; }
 tr.quiet td { opacity: 0.55; }
+
+/* A section's good/bad class tints its heading, not its contents:
+   putting the colour on the details element made every row inside a
+   regressed suite red, which buried the data it was meant to flag.
+   (Keep angle brackets out of this stylesheet: it is served inside a
+   style element, and an XML parser reads a bare open-angle as the
+   start of a tag.  A test enforces this.) */
+details.sect.bad, details.sect.good, details.sect.muted { color: inherit; }
+details.sect.bad > summary { color: #c02020; }
+details.sect.good > summary { color: #0a7a28; }
 .cell.unchanged { background: none; color: inherit; min-width: 0; }
 .cwe { border-bottom: 1px dotted #8887; cursor: help; }
 .oos-tag { font-size: 0.72em; text-transform: uppercase;
@@ -91,6 +101,8 @@ nav.toc a:hover { text-decoration: underline; }
 @media (prefers-color-scheme: dark) {
   .good, a.good, a.good:visited { color: #4ad06a; }
   .bad, a.bad, a.bad:visited { color: #ff6b6b; }
+  details.sect.bad > summary { color: #ff6b6b; }
+  details.sect.good > summary { color: #4ad06a; }
   .caveat { background: #3a3000; border-left-color: #e0b000; }
 }
 @media print { details.sect { display: block; } details.sect > .inner
@@ -556,11 +568,17 @@ def _diff_body(report, mb: dict, ma: dict, perf_caveats, result_caveats,
     def test_table(items):
         rows = []
         for d in (items if show_all else items[:50]):
+            # Colour says whether the change was good or bad; the +/-
+            # still says whether the finding appeared or vanished.
+            # Tinting by +/- would paint a brand-new false positive
+            # green, which is precisely backwards.
+            tone = ("bad" if d.regressed else
+                    "good" if d.improved else "muted")
             findings = "".join(
-                f"<div class=\"bad\">- {esc(f.get('rule'))} "
+                f"<div class=\"{tone}\">- {esc(f.get('rule'))} "
                 f"@{esc(f.get('line'))}</div>" for f in d.gone_findings
             ) + "".join(
-                f"<div class=\"good\">+ {esc(f.get('rule'))} "
+                f"<div class=\"{tone}\">+ {esc(f.get('rule'))} "
                 f"@{esc(f.get('line'))}</div>" for f in d.new_findings
             )
             rows.append([esc(d.name),

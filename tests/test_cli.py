@@ -118,8 +118,12 @@ class TestSuitesCommand(CLITestCase):
         self.assertEqual(code, 0)
         data = json.loads(out)
         s = data["suites"]["synthetic"]
-        self.assertEqual(s["n_tests"], 8)
-        self.assertEqual(s["n_vulnerable"], 5)
+        self.assertEqual(s["n_test_cases"], 8)
+        self.assertEqual(s["n_variants"], 8)
+        # Five vulnerable cases -> five `fail` expectations, three
+        # clean ones -> three `pass`.
+        self.assertEqual(s["n_fail"], 5)
+        self.assertEqual(s["n_pass"], 3)
         self.assertTrue(s["content_hash"])
 
     def test_content_hash_is_stable_and_content_sensitive(self):
@@ -169,7 +173,7 @@ class TestRunCommand(CLITestCase):
         code, out, _ = self.gab("run", "-t", "stub", "-s", "synthetic",
                                 "-o", str(out_dir), "--force", "-q")
         self.assertEqual(code, 0)
-        self.assertIn("ran 8 tests", out)
+        self.assertIn("ran 8 variants", out)
 
         records = [json.loads(l) for l in
                    (out_dir / "results.jsonl").read_text().splitlines() if l]
@@ -1111,7 +1115,9 @@ class TestFailuresCommand(CLITestCase):
         data = json.loads(out)
         self.assertEqual(data["counts"]["FP"], 1)
         entries = [e for v in data["by_category"].values() for e in v]
-        fn = next(e for e in entries if e["name"] == "miss-silent")
+        # Names are "<variant>#<expectation id>" in the variant model.
+        fn = next(e for e in entries
+                  if e["name"].startswith("miss-silent#"))
         self.assertEqual(fn["outcome"], "FN")
         self.assertEqual(fn["lines"], [5])
         self.assertTrue(fn["repro"])
@@ -1451,3 +1457,19 @@ class TestCastleGridInGroupedRuns(CLITestCase):
             "toolchain": {"name": "stub", "version": "x"}}))
         _, out, _ = self.gab("score", str(group), "--castle-grid")
         self.assertIn("no CASTLE suite", out)
+
+
+class TestStylesheetIsXMLSafe(unittest.TestCase):
+    """The stylesheet is emitted inside a style element, so a literal
+    '<' anywhere in it -- even in a comment -- makes the whole report
+    unparseable as XML."""
+
+    def test_no_angle_brackets_in_the_stylesheet(self):
+        from gab.htmlout import STYLE
+        self.assertNotIn("<", STYLE)
+
+    def test_section_tint_does_not_cascade_to_contents(self):
+        """A regressed suite's heading is red; its rows are not."""
+        from gab.htmlout import STYLE
+        self.assertIn("details.sect.bad > summary", STYLE)
+        self.assertIn("details.sect.bad, details.sect.good", STYLE)

@@ -15,51 +15,13 @@ when a suite has no line-level truth, and scorers must cope with that.
 
 from __future__ import annotations
 
-import hashlib
 import os
 import subprocess
-from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Type
 
-
-@dataclass(frozen=True)
-class TestCase:
-    """One single-file test case plus its ground truth."""
-
-    suite: str
-    name: str
-    """Stable identifier, unique within the suite.  Used as a filename, so
-    it must not contain '/' or whitespace."""
-
-    source: Path
-    """Absolute path to the source file."""
-
-    compile_args: tuple = ()
-    """Suite-specific flags needed to compile this file at all (-std=...,
-    -I..., -Wno-error=...).  Analyzer flags are added by the runner."""
-
-    vulnerable: bool = False
-    """Ground truth: does this file contain the flaw?"""
-
-    cwe: Optional[int] = None
-    """Ground-truth CWE.  Set for both vulnerable cases and their "fixed"
-    counterparts -- for a non-vulnerable case it names the CWE the file is
-    *about*, i.e. the one a tool would be wrong to report."""
-
-    category: Optional[str] = None
-    """Suite-local category name, where the suite has one."""
-
-    lines: tuple = ()
-    """Ground-truth line numbers of the flaw.  Empty if unknown."""
-
-    def ground_truth(self) -> dict:
-        return {
-            "vulnerable": self.vulnerable,
-            "cwe": self.cwe,
-            "category": self.category,
-            "lines": list(self.lines),
-        }
+from gab.model import TestCase as ModelTestCase
+from gab.model import Variant as ModelVariant
+from typing import Dict, List, Optional, Sequence, Type
 
 
 class Suite:
@@ -80,8 +42,38 @@ class Suite:
         exact ground truth it was scored against."""
         raise NotImplementedError
 
-    def tests(self) -> List[TestCase]:
+    #: Rough cost, so that `gab run` can offer "everything quick".
+    #: Per suite rather than per test case: that covers the real use
+    #: (laptop loop vs compile-farm run) and costs nothing.
+    speed: str = "fast"
+
+    def test_cases(self) -> List["ModelTestCase"]:
+        """The suite's test cases, in the model of DATA-MODEL.md.
+
+        Adapters that have nothing but single-file cases can build
+        these with `gab.model.single_file_case` and ignore variants
+        entirely.
+        """
         raise NotImplementedError
+
+    def variants(self, case: "ModelTestCase",
+                 langs: Optional[Sequence[str]] = None) -> List["ModelVariant"]:
+        """Which variants of `case` to run, given the requested
+        language versions.
+
+        The adapter is the only thing that knows a test case's axes --
+        Juliet's OMITGOOD/OMITBAD, or that a case cannot be built as
+        C23 because it defines `true` -- so selection lives here
+        rather than in the runner.  The default keeps every variant
+        whose language version was asked for, which is right for
+        suites with a single variant per case.
+        """
+        if not langs:
+            return list(case.variants)
+        wanted = {l.strip() for l in langs if l.strip()}
+        out = [v for v in case.variants
+               if v.lang_version is None or v.lang_version in wanted]
+        return out
 
     def cwe_parents(self) -> Dict[int, List[int]]:
         """Optional CWE hierarchy shipped with the suite: child -> parents."""
@@ -112,32 +104,6 @@ class Suite:
         scorers expect.
         """
         return []
-
-    def content_hash(self, tests: Optional[List[TestCase]] = None) -> str:
-        """Hash of the exact test data a run was executed against.
-
-        A version string is not enough.  BenchProctor rotates its
-        contents -- it is a changing subset drawn from a larger private
-        pool, and filenames deliberately change between releases so that
-        tools cannot cheat by recognising them.  Two runs are only
-        comparable if this hash matches; `gab diff` can then refuse, or
-        warn, rather than silently diffing against different tests.
-
-        Covers every test's identity, ground truth and source contents.
-        """
-        if tests is None:
-            tests = self.tests()
-        h = hashlib.sha256()
-        for t in sorted(tests, key=lambda t: t.name):
-            h.update(t.name.encode())
-            h.update(repr(sorted(t.ground_truth().items())).encode())
-            h.update(b"\0".join(a.encode() for a in t.compile_args))
-            try:
-                with open(t.source, "rb") as f:
-                    h.update(hashlib.sha256(f.read()).digest())
-            except OSError:
-                h.update(b"<unreadable>")
-        return h.hexdigest()
 
     # -- helpers for subclasses ------------------------------------------
 
@@ -201,4 +167,6 @@ def _load_builtin() -> None:
     if _loaded:
         return
     _loaded = True
-    from gab.suites import benchproctor, castle, itc  # noqa: F401
+    # sard.py supersedes the original itc.py, which is kept
+    # unimported until its remaining suites are ported.
+    from gab.suites import benchproctor, castle, sard  # noqa: F401

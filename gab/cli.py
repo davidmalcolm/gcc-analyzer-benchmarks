@@ -14,15 +14,16 @@ import time
 from pathlib import Path
 from typing import List, Optional
 
-from gab import __version__, diff, htmlout, scoring
+from gab import __version__, diff, htmlout, model, scoring
 from gab.castle_score import castle_score
 from gab.config import (expand, load_config, suite_adapter,
                         suite_options, suite_root)
 from gab.term import make_palette
-from gab.runner import (DEFAULT_TIMEOUT, Runner, is_group,
+from gab.runner import (DEFAULT_TIMEOUT, VariantRunner, is_group,
                         load_group, load_run,
                         write_group_manifest)
-from gab.suite import TestCase, get_suite, suite_names
+from gab.model import TestCase
+from gab.suite import get_suite, suite_names
 from gab.toolchain import Toolchain
 
 
@@ -60,19 +61,28 @@ def cmd_suites(args) -> int:
                                   suite_root(cfg, name),
                                   suite_options(cfg, name, None),
                                   label=name)
-                tests = suite.tests()
+                tests = suite.test_cases()
             except (OSError, KeyError, ValueError) as e:
                 out["suites"][name] = {"configured": True, "error": str(e)}
                 continue
+            exps = [e for t in tests for v in t.variants
+                    for e in v.expectations]
             out["suites"][name] = {
                 "configured": True,
                 "root": str(suite.root),
                 "version": suite.version(),
-                "content_hash": suite.content_hash(tests),
+                "speed": getattr(suite, "speed", "fast"),
+                "content_hash": model.content_hash(tests),
+                "n_test_cases": len(tests),
                 "n_tests": len(tests),
-                "n_vulnerable": sum(1 for t in tests if t.vulnerable),
-                "n_with_line_truth": sum(1 for t in tests if t.lines),
-                "categories": sorted({t.category for t in tests if t.category}),
+                "n_variants": sum(len(t.variants) for t in tests),
+                "n_commands": sum(len(v.commands) for t in tests
+                                  for v in t.variants),
+                "n_expectations": len(exps),
+                "n_fail": sum(1 for e in exps if e.is_fail),
+                "n_pass": sum(1 for e in exps if not e.is_fail),
+                "categories": sorted({t.category for t in tests
+                                      if t.category}),
             }
         json.dump(out, sys.stdout, indent=2, sort_keys=True)
         print()
@@ -87,16 +97,19 @@ def cmd_suites(args) -> int:
             suite = get_suite(suite_adapter(cfg, name),
                               suite_root(cfg, name),
                               suite_options(cfg, name, None), label=name)
-            tests = suite.tests()
+            tests = suite.test_cases()
         except (OSError, KeyError, ValueError) as e:
             print(f"  {name:<18} ERROR: {e}")
             continue
-        vuln = sum(1 for t in tests if t.vulnerable)
+        exps = [e for t in tests for v in t.variants for e in v.expectations]
+        nfail = sum(1 for e in exps if e.is_fail)
         cats = len({t.category for t in tests if t.category})
-        lines = sum(1 for t in tests if t.lines)
-        print(f"  {name:<18} {len(tests):>5} tests  "
-              f"{vuln:>4} vulnerable  {cats:>3} categories  "
-              f"{lines:>4} with line truth   v{suite.version()}")
+        print(f"  {name:<18} {len(tests):>5} cases  "
+              f"{sum(len(t.variants) for t in tests):>5} variants  "
+              f"{len(exps):>5} expectations "
+              f"({nfail} fail, {len(exps) - nfail} pass)  "
+              f"{cats:>3} categories  [{getattr(suite, 'speed', 'fast')}]"
+              f"  v{suite.version()}")
         print(f"  {'':<18} {suite.root}")
     return 0
 
@@ -284,7 +297,7 @@ def _run_single(args, cfg, toolchain, suite_name: str, out_dir: Path,
                           suite_options(cfg, suite_name,
                                         args.suite_version),
                           label=suite_name)
-        tests = suite.tests()
+        tests = suite.test_cases()
     except (OSError, KeyError, ValueError) as e:
         _die(str(e))
 
@@ -292,7 +305,7 @@ def _run_single(args, cfg, toolchain, suite_name: str, out_dir: Path,
     if not tests:
         _die(f"no tests selected for suite {suite_name!r}")
 
-    runner = Runner(
+    runner = VariantRunner(
         toolchain=toolchain,
         suite=suite,
         out_dir=out_dir,
@@ -301,14 +314,17 @@ def _run_single(args, cfg, toolchain, suite_name: str, out_dir: Path,
         jobs=args.jobs,
         keep_sarif=not args.no_sarif,
         time_report=args.time_report,
+        langs=[l.strip() for l in (args.langs or "").split(",") if l.strip()],
     )
 
     if not args.json:
         if not as_member:
             print(f"toolchain : {args.toolchain}  "
                   f"{toolchain.identity().get('version')}")
+        n_var = sum(len(v) for v in
+                    (suite.variants(t, runner.langs) for t in tests))
         print(f"suite     : {suite.name} v{suite.version()}  "
-              f"({len(tests)} tests)")
+              f"({len(tests)} cases, {n_var} variants)")
         print(f"out       : {out_dir}")
         if not as_member:
             print(f"jobs      : {runner.jobs}")
@@ -349,12 +365,9 @@ def _run_single(args, cfg, toolchain, suite_name: str, out_dir: Path,
         "max_maxrss_kb": peak,
         "status": dict(sorted(tally_all.items())),
         "too_complex": sum(1 for r in results if r.too_complex),
-        "crashes": [
-            {"name": r.name, "status": r.status, "signal": r.signal,
-             "exit_code": r.exit_code, "repro": r.argv,
-             "log": str(out_dir / r.log) if r.log else None}
-            for r in crashed
-        ],
+        "crashes": [_crash_info(r, out_dir) for r in crashed],
+        "skipped": [{"name": r.name, "reason": r.skip_reason}
+                    for r in results if r.status == scoring.SKIPPED],
     }
 
     if args.json and as_member:
@@ -370,19 +383,15 @@ def _run_single(args, cfg, toolchain, suite_name: str, out_dir: Path,
             "jobs": runner.jobs,
             "status": dict(sorted(tally_all.items())),
             "too_complex": sum(1 for r in results if r.too_complex),
-            "crashes": [
-                {"name": r.name, "status": r.status, "signal": r.signal,
-                 "exit_code": r.exit_code, "repro": r.argv,
-                 "log": str(out_dir / r.log) if r.log else None}
-                for r in crashed
-            ],
+            "crashes": [_crash_info(r, out_dir) for r in crashed],
             "toolchain": toolchain.identity(),
             "suite": {"name": suite.name, "version": suite.version()},
         }, sys.stdout, indent=2, sort_keys=True)
         print()
         return finish(1 if crashed else 0, summary)
 
-    print(f"ran {len(results)} tests in {elapsed:.1f}s wall, "
+    n_skipped = sum(1 for r in results if r.status == scoring.SKIPPED)
+    print(f"ran {len(results)} variants in {elapsed:.1f}s wall, "
           f"{cpu:.1f}s cpu  (peak RSS {peak / 1024:.0f} MiB)")
     if slowest:
         print(f"slowest   : {slowest.name} {slowest.wall_time:.2f}s")
@@ -397,6 +406,14 @@ def _run_single(args, cfg, toolchain, suite_name: str, out_dir: Path,
     n_too_complex = sum(1 for r in results if r.too_complex)
     if n_too_complex:
         print(f"   too-complex    {n_too_complex}")
+    if n_skipped:
+        reasons = {}
+        for r in results:
+            if r.status == scoring.SKIPPED:
+                reasons[r.skip_reason or "?"] = \
+                    reasons.get(r.skip_reason or "?", 0) + 1
+        for reason, n in sorted(reasons.items(), key=lambda kv: -kv[1]):
+            print(f"   skipped {n:>6}   {reason}")
 
     if not as_member:
         print(f"\nwrote {out_dir}")
@@ -411,21 +428,36 @@ def _run_single(args, cfg, toolchain, suite_name: str, out_dir: Path,
         print(pal.alarm(f"  COMPILER FAILURE on {len(crashes)} test case(s) "
                         f"-- this is a GCC bug"), file=sys.stderr)
         print(pal.alarm(bar), file=sys.stderr)
-        for r in crashes[:40]:
-            detail = (f"signal {r.signal}" if r.signal
-                      else f"exit {r.exit_code}")
-            print(f"  {r.status:<8} {r.name:<22} {detail}", file=sys.stderr)
-            if r.log:
-                print(f"           log: {out_dir / r.log}", file=sys.stderr)
-        if len(crashes) > 40:
-            print(f"  ... and {len(crashes) - 40} more", file=sys.stderr)
+        infos = [_crash_info(r, out_dir) for r in crashes]
+        for info in infos[:40]:
+            detail = (f"signal {info['signal']}" if info["signal"]
+                      else f"exit {info['exit_code']}")
+            print(f"  {info['status']:<8} {info['name']:<22} {detail}",
+                  file=sys.stderr)
+            if info["log"]:
+                print(f"           log: {info['log']}", file=sys.stderr)
+        if len(infos) > 40:
+            print(f"  ... and {len(infos) - 40} more", file=sys.stderr)
         print(f"\n  reproduce with:", file=sys.stderr)
-        print(f"    {' '.join(crashes[0].argv)}", file=sys.stderr)
+        print(f"    {' '.join(infos[0]['repro'])}", file=sys.stderr)
         print(pal.alarm(bar), file=sys.stderr)
 
     # Nonzero exit when the *tool* failed, not when the analyzer merely
     # scored badly.
     return finish(1 if crashes else 0, summary)
+
+
+def _crash_info(r, out_dir) -> dict:
+    """Describe a crashed variant: which command failed, and how to
+    reproduce just that one."""
+    bad = next((c for c in r.commands
+                if c.get("status") in ("ice", "timeout")), None) or {}
+    return {
+        "name": r.name, "status": r.status,
+        "signal": bad.get("signal"), "exit_code": bad.get("exit_code"),
+        "repro": bad.get("argv") or [],
+        "log": str(out_dir / bad["log"]) if bad.get("log") else None,
+    }
 
 
 def _signed(x, is_rate: bool) -> str:
@@ -543,8 +575,9 @@ def _score_group(args, root: Path) -> int:
     for suite_name, child in members:
         manifest, records = load_run(child)
         try:
-            report = scoring.score(records, args.match, args.category,
-                                   args.skip_category)
+            report = scoring.score_variants(records, args.match,
+                                            args.category,
+                                            args.skip_category)
         except KeyError as e:
             _die(str(e))
         reports.append((suite_name, child, manifest, report,
@@ -622,8 +655,9 @@ def _score_group(args, root: Path) -> int:
 def _score_one(args, run_dir: Path) -> int:
     manifest, records = load_run(run_dir)
     try:
-        report = scoring.score(records, args.match,
-                               args.category, args.skip_category)
+        report = scoring.score_variants(records, args.match,
+                                        args.category,
+                                        args.skip_category)
     except KeyError as e:
         _die(str(e))
 
@@ -965,10 +999,15 @@ def _render_diff_text(args, report, mb, ma, perf_caveats, result_caveats,
                   f"{c.outcome(d.before.outcome, d.after.outcome)}"
                   f"   {d.category or ''}")
             if show_findings and args.verbose:
+                # Tint by whether the change was good or bad, not by
+                # whether the finding appeared: a new finding on a
+                # clean site is a regression, not an improvement.
+                tone = (c.bad if d.regressed
+                        else c.good if d.improved else c.dim)
                 for f in d.gone_findings:
-                    print(c.bad(f"      - {f.get('rule')} @{f.get('line')}"))
+                    print(tone(f"      - {f.get('rule')} @{f.get('line')}"))
                 for f in d.new_findings:
-                    print(c.good(f"      + {f.get('rule')} @{f.get('line')}"))
+                    print(tone(f"      + {f.get('rule')} @{f.get('line')}"))
             if d.regressed and d.repro:
                 print(c.dim(f"      repro: {' '.join(d.repro)}"))
         if len(items) > limit:
@@ -1090,24 +1129,32 @@ def _collect_failures(records, matcher_name, categories, skip_categories):
     for an FP you need to see what it wrongly said, for an FN what it
     should have found and where.
     """
-    report = scoring.score(records, matcher_name, categories,
-                           skip_categories)
+    report = scoring.score_variants(records, matcher_name, categories,
+                                    skip_categories)
     by_name = {r["name"]: r for r in records}
     groups = {}
     for v in report.verdicts:
         if v.outcome not in ("FP", "FN"):
             continue
-        rec = by_name.get(v.name, {})
-        gt = rec.get("ground_truth") or {}
+        # Verdict names are "<variant>#<expectation id>".
+        variant_name, _, exp_id = v.name.partition("#")
+        rec = by_name.get(variant_name, {})
+        exp = next((e for e in rec.get("expectations") or []
+                    if e.get("id") == exp_id), {})
+        locs = exp.get("locations") or []
+        cmds = rec.get("commands") or []
         entry = {
             "name": v.name,
             "outcome": v.outcome,
             "category": v.category,
-            "cwe": gt.get("cwe"),
-            "lines": gt.get("lines") or [],
-            "source": rec.get("source"),
-            "sarif": rec.get("sarif"),
-            "repro": rec.get("argv") or [],
+            "cwe": exp.get("cwe"),
+            "lines": [l.get("line") for l in locs
+                      if l.get("line") is not None],
+            "source": locs[0].get("file") if locs else None,
+            "sarif": next((c.get("sarif") for c in cmds if c.get("sarif")),
+                          None),
+            "repro": cmds[0].get("argv") if cmds else [],
+            "expected": exp.get("message"),
             "findings": [
                 {"rule": f.get("rule"), "line": f.get("line"),
                  "cwes": f.get("cwes"), "message": f.get("message")}
@@ -1299,6 +1346,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--suite-version", metavar="VER",
                    help="pin the suite to a named release "
                         "(BenchProctor rotates its contents between releases)")
+    s.add_argument("--langs", metavar="LIST",
+                   help="comma-separated language versions to build, "
+                        "e.g. c99,c++11,c++26 (default: each suite's own)")
     s.add_argument("--time-report", action="store_true",
                    help="add -ftime-report to separate analyzer time from "
                         "total compile time (perturbs timing slightly)")

@@ -30,7 +30,8 @@ import json
 from pathlib import Path
 from typing import Dict, List
 
-from gab.suite import Suite, TestCase, register
+from gab.model import Requirement, TestCase, single_file_case
+from gab.suite import Suite, register
 
 COMPILE_ARGS = (
     # These files predate C23: some use `nullptr` as an ordinary identifier.
@@ -110,6 +111,39 @@ class CastleC250(Suite):
                 f"{self.name}: {len(missing)} tests have no source file "
                 f"(first few: {', '.join(missing[:5])})"
             )
+        return out
+
+    MYSQL_REQ = Requirement(
+        kind="header", value="mysql/mysql.h",
+        packages={"dnf": "mariadb-connector-c-devel",
+                  "apt": "libmysqlclient-dev"})
+
+    def test_cases(self) -> List[TestCase]:
+        out: List[TestCase] = []
+        for t in self._data.get("tests", []):
+            fname = t["name"]
+            src = self.srcdir / fname
+            if not src.is_file():
+                continue
+            cwe = t.get("cwe")
+            requires = []
+            try:
+                if "mysql/mysql.h" in src.read_text(encoding="utf-8",
+                                                    errors="replace"):
+                    requires.append(self.MYSQL_REQ)
+            except OSError:
+                pass
+            out.append(single_file_case(
+                suite=self.name,
+                name=fname[:-2] if fname.endswith(".c") else fname,
+                source=src,
+                vulnerable=bool(t.get("vulnerable")),
+                cwe=int(cwe) if cwe is not None else None,
+                category=f"CWE-{cwe}" if cwe is not None else None,
+                lines=[int(n) for n in (t.get("lines") or [])],
+                compile_args=COMPILE_ARGS,
+                requires=requires,
+            ))
         return out
 
     def out_of_scope_categories(self) -> List[str]:

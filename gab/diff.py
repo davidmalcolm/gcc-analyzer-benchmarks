@@ -29,10 +29,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import re
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 from gab.scoring import (DEFAULT_MATCHER, MATCHERS, Counts, Report, Verdict,
-                         classify, score)
+                         classify, classify_expectation, score)
 
 #: Metrics shown in the scoring-delta table, with the direction that
 #: counts as an improvement.
@@ -45,6 +45,15 @@ SCORE_METRICS = (
 #: Outcome transitions, classified.  Anything not listed is no change.
 IMPROVEMENTS = {("FN", "TP"), ("FP", "TN")}
 REGRESSIONS = {("TP", "FN"), ("TN", "FP")}
+
+
+def _repro_of(record: dict) -> List[str]:
+    """The command line to re-run, preferring the one that failed."""
+    cmds = record.get("commands") or []
+    bad = next((c for c in cmds
+                if c.get("status") in ("ice", "timeout")), None)
+    chosen = bad or (cmds[0] if cmds else {})
+    return list(chosen.get("argv") or record.get("argv") or [])
 
 
 def finding_key(f: dict) -> Tuple:
@@ -479,24 +488,62 @@ def diff_runs(
     for name in shared:
         rb, ra = before[name], after[name]
         vb, va = classify(rb, matcher), classify(ra, matcher)
+        category = rb.get("category")
+        sarif_path = next((c.get("sarif") for c in (ra.get("commands") or [])
+                           if c.get("sarif")), ra.get("sarif"))
+        repro = _repro_of(ra)
 
         fb = {finding_key(f): f for f in (rb.get("findings") or [])
               if f.get("analyzer")}
         fa = {finding_key(f): f for f in (ra.get("findings") or [])
               if f.get("analyzer")}
-        new = [fa[k] for k in fa.keys() - fb.keys()]
-        gone = [fb[k] for k in fb.keys() - fa.keys()]
+        new = sorted((fa[k] for k in fa.keys() - fb.keys()),
+                     key=lambda f: (f.get("line") or 0))
+        gone = sorted((fb[k] for k in fb.keys() - fa.keys()),
+                      key=lambda f: (f.get("line") or 0))
 
-        if vb.outcome != va.outcome or vb.status != va.status or new or gone:
+        # Compare *expectations*, not the variant roll-up.  A variant
+        # with twenty expectations can lose seven and still roll up to
+        # TP, because one of the others still matched -- so comparing
+        # roll-ups hides exactly the movement the category totals
+        # report, and the two disagree.  Pair by expectation id, which
+        # is content-derived and so stable across runs.
+        status_changed = vb.status != va.status
+        exps_b = {e.get("id"): e for e in rb.get("expectations") or []}
+        exps_a = {e.get("id"): e for e in ra.get("expectations") or []}
+        scored = not (status_changed
+                      or vb.outcome == "excluded"
+                      or va.outcome == "excluded")
+        moved = 0
+        if scored:
+            fb_list = [f for f in (rb.get("findings") or [])
+                       if f.get("analyzer") and not f.get("meta")]
+            fa_list = [f for f in (ra.get("findings") or [])
+                       if f.get("analyzer") and not f.get("meta")]
+            for eid in sorted(exps_b.keys() & exps_a.keys(),
+                              key=lambda x: str(x)):
+                ob = classify_expectation(exps_b[eid], fb_list, matcher)
+                oa = classify_expectation(exps_a[eid], fa_list, matcher)
+                if ob == oa:
+                    continue
+                moved += 1
+                deltas.append(TestDelta(
+                    name=f"{name}#{eid}",
+                    category=(exps_a[eid].get("category") or category),
+                    before=Verdict(name, category, vb.vulnerable,
+                                   vb.status, ob),
+                    after=Verdict(name, category, va.vulnerable,
+                                  va.status, oa),
+                    new_findings=new, gone_findings=gone,
+                    repro=repro, sarif=sarif_path))
+
+        # A status change, or churn with no outcome movement, is a
+        # property of the variant rather than of any one expectation.
+        if status_changed or (not moved and (new or gone)):
             deltas.append(TestDelta(
-                name=name,
-                category=(rb.get("ground_truth") or {}).get("category"),
-                before=vb, after=va,
-                new_findings=sorted(new, key=lambda f: (f.get("line") or 0)),
-                gone_findings=sorted(gone, key=lambda f: (f.get("line") or 0)),
-                repro=list(ra.get("argv") or []),
-                sarif=ra.get("sarif"),
-            ))
+                name=name, category=category, before=vb, after=va,
+                new_findings=new, gone_findings=gone,
+                repro=repro, sarif=sarif_path))
 
         all_resources.append(ResourceDelta(
             name, rb.get("wall_time", 0.0), ra.get("wall_time", 0.0),

@@ -30,7 +30,11 @@ class TestOutcomeTransitions(unittest.TestCase):
         r = pair([make_record("t", lines=(5,))],
                  [make_record("t", lines=(5,),
                               findings=[make_finding(line=5)])])
-        self.assertEqual([d.name for d in r.improved], ["t"])
+        # Deltas are per expectation now, so the name carries the
+        # expectation id: a variant can regress on one site while
+        # still passing on another.
+        self.assertEqual([d.name for d in r.improved],
+                         ["t#CWE-401:fail@t.c:5"])
         self.assertEqual(r.regressed, [])
         self.assertTrue(r.clean)
 
@@ -38,7 +42,8 @@ class TestOutcomeTransitions(unittest.TestCase):
         r = pair([make_record("t", lines=(5,),
                               findings=[make_finding(line=5)])],
                  [make_record("t", lines=(5,))])
-        self.assertEqual([d.name for d in r.regressed], ["t"])
+        self.assertEqual([d.name for d in r.regressed],
+                         ["t#CWE-401:fail@t.c:5"])
         self.assertFalse(r.clean)
 
     def test_new_false_positive_is_a_regression(self):
@@ -315,3 +320,52 @@ class TestCastleScoreInDiff(unittest.TestCase):
             [make_record("t", cwe=476, lines=(5,),
                          findings=[make_finding(cwe=476, line=5)])])
         self.assertIsNotNone(r.as_dict()["scoring"]["castle"])
+
+
+class TestDiffAgreesWithTheScoreTable(unittest.TestCase):
+    """The regression that prompted this: diff compared variant
+    roll-ups while the category table counted expectations, so
+    movement inside a variant that kept its verdict was invisible in
+    one view and visible in the other."""
+
+    def test_movement_inside_a_variant_is_not_hidden(self):
+        # One variant, two expectations; only the first regresses, so
+        # the variant still rolls up to TP.
+        before = [make_record("t", lines=(5,), expectations=[
+            {"kind": "fail", "cwe": 401, "category": "leak", "id": "a",
+             "locations": [{"file": "/tmp/t.c", "line": 5}]},
+            {"kind": "fail", "cwe": 401, "category": "leak", "id": "b",
+             "locations": [{"file": "/tmp/t.c", "line": 9}]}],
+            findings=[make_finding(line=5, uri="/tmp/t.c"),
+                      make_finding(line=9, uri="/tmp/t.c")])]
+        after = [make_record("t", lines=(5,), expectations=[
+            {"kind": "fail", "cwe": 401, "category": "leak", "id": "a",
+             "locations": [{"file": "/tmp/t.c", "line": 5}]},
+            {"kind": "fail", "cwe": 401, "category": "leak", "id": "b",
+             "locations": [{"file": "/tmp/t.c", "line": 9}]}],
+            findings=[make_finding(line=5, uri="/tmp/t.c")])]
+        r = pair(before, after)
+        self.assertEqual([d.name for d in r.regressed], ["t#b"])
+        self.assertFalse(r.clean)
+
+    def test_totals_reconcile(self):
+        """TP delta must equal (FN->TP) minus (TP->FN), and likewise
+        for FP; if the two views disagree one of them is lying."""
+        before = [make_record("a", lines=(5,)),
+                  make_record("b", lines=(5,),
+                              findings=[make_finding(line=5)]),
+                  make_record("c", vulnerable=False, lines=())]
+        after = [make_record("a", lines=(5,),
+                             findings=[make_finding(line=5)]),
+                 make_record("b", lines=(5,)),
+                 make_record("c", vulnerable=False, lines=(),
+                             findings=[make_finding(line=5)])]
+        r = pair(before, after)
+        tp_delta = sum(c["tp_delta"] for c in r.category_score_deltas())
+        fp_delta = sum(c["fp_delta"] for c in r.category_score_deltas())
+        gained = sum(1 for d in r.improved if d.transition == ("FN", "TP"))
+        lost = sum(1 for d in r.regressed if d.transition == ("TP", "FN"))
+        new_fp = sum(1 for d in r.regressed if d.transition == ("TN", "FP"))
+        fixed_fp = sum(1 for d in r.improved if d.transition == ("FP", "TN"))
+        self.assertEqual(tp_delta, gained - lost)
+        self.assertEqual(fp_delta, new_fp - fixed_fp)

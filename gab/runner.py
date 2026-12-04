@@ -38,19 +38,19 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
 import signal
 import socket
 import sys
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence
 
-from gab import __version__, sarif
-from gab.suite import Suite, TestCase
-from gab.toolchain import Toolchain
+from gab import __version__, model, sarif, scoring
 
 DEFAULT_ANALYZER_ARGS = ("-fanalyzer",)
 DEFAULT_TIMEOUT = 300.0
@@ -64,36 +64,6 @@ ICE_MARKERS = (
     "in gcc_unreachable",
     "Please submit a full bug report",
 )
-
-
-@dataclass
-class TestResult:
-    name: str
-    suite: str
-    source: str
-    ground_truth: dict
-
-    status: str = "ok"
-    """ok | compile-error | ice | timeout | spawn-error | bad-sarif"""
-
-    exit_code: Optional[int] = None
-    signal: Optional[int] = None
-    wall_time: float = 0.0
-    user_time: float = 0.0
-    sys_time: float = 0.0
-    maxrss_kb: int = 0
-
-    findings: List[dict] = field(default_factory=list)
-    n_analyzer_findings: int = 0
-    too_complex: bool = False
-    invocation: dict = field(default_factory=dict)
-    """SARIF `invocations` data: cc1 start/end, executionSuccessful, and
-    -ftime-report timevars when enabled."""
-
-    sarif: Optional[str] = None
-    log: Optional[str] = None
-    error: Optional[str] = None
-    argv: List[str] = field(default_factory=list)
 
 
 def _decode_ice(status_text: str, sig: Optional[int], timed_out: bool) -> bool:
@@ -150,228 +120,6 @@ def _spawn_and_wait(argv: Sequence[str], env: Dict[str, str],
 
     return (code, sig, timed_out.is_set(), wall,
             ru.ru_utime, ru.ru_stime, int(ru.ru_maxrss))
-
-
-class Runner:
-    def __init__(
-        self,
-        toolchain: Toolchain,
-        suite: Suite,
-        out_dir: Path,
-        analyzer_args: Sequence[str] = DEFAULT_ANALYZER_ARGS,
-        extra_args: Sequence[str] = (),
-        timeout: float = DEFAULT_TIMEOUT,
-        jobs: int = 0,
-        keep_sarif: bool = True,
-        time_report: bool = False,
-    ):
-        self.toolchain = toolchain
-        self.suite = suite
-        self.out_dir = Path(out_dir)
-        self.analyzer_args = list(analyzer_args)
-        self.extra_args = list(extra_args)
-        self.timeout = timeout
-        self.jobs = jobs or (os.cpu_count() or 1)
-        self.keep_sarif = keep_sarif
-        # -ftime-report splits analyzer time out of total compile time,
-        # at the cost of perturbing that time a little and writing the
-        # report to stderr.  Opt-in for that reason.
-        self.time_report = time_report
-        if time_report:
-            self.analyzer_args.append("-ftime-report")
-        self._content_hash = None
-        self._n_tests_in_suite = 0
-
-        self.sarif_dir = self.out_dir / "sarif"
-        self.log_dir = self.out_dir / "logs"
-
-    # -- one test --------------------------------------------------------
-
-    def _argv_for(self, test: TestCase, sarif_path: Path) -> List[str]:
-        return [
-            *self.toolchain.argv,
-            *test.compile_args,
-            *self.analyzer_args,
-            f"-fdiagnostics-add-output=sarif:file={sarif_path}",
-            *self.extra_args,
-            "-c",
-            "-o", os.devnull,
-            str(test.source),
-        ]
-
-    def run_one(self, test: TestCase, env: Dict[str, str]) -> TestResult:
-        sarif_path = self.sarif_dir / f"{test.name}.sarif"
-        log_path = self.log_dir / f"{test.name}.txt"
-        argv = self._argv_for(test, sarif_path)
-
-        res = TestResult(
-            name=test.name,
-            suite=test.suite,
-            source=str(test.source),
-            ground_truth=test.ground_truth(),
-            argv=argv,
-        )
-
-        try:
-            code, sig, timed_out, wall, utime, stime, maxrss = _spawn_and_wait(
-                argv, env, log_path, self.timeout
-            )
-        except OSError as e:
-            res.status = "spawn-error"
-            res.error = str(e)
-            return res
-
-        res.exit_code = code
-        res.signal = sig
-        res.wall_time = wall
-        res.user_time = utime
-        res.sys_time = stime
-        res.maxrss_kb = maxrss
-
-        try:
-            log_text = log_path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            log_text = ""
-
-        if timed_out:
-            res.status = "timeout"
-        elif _decode_ice(log_text, sig, timed_out):
-            res.status = "ice"
-        elif code not in (0, None):
-            res.status = "compile-error"
-
-        if sarif_path.is_file():
-            res.invocation = sarif.parse_invocation(sarif_path)
-            # GCC's crash handler is supposed to record a backtrace here on
-            # the way out.  We treat it as corroboration only: a crash is
-            # detected from the exit status and stderr, never from the
-            # compiler's own cooperation while dying.
-            if res.invocation.get("execution_successful") is False \
-                    and res.status == "ok":
-                res.status = "ice"
-            try:
-                res.findings = sarif.parse_findings(sarif_path)
-            except ValueError as e:
-                # A truncated SARIF is itself a tool failure; do not let it
-                # masquerade as a clean "no findings" result.
-                if res.status == "ok":
-                    res.status = "bad-sarif"
-                res.error = str(e)
-            real = sarif.real_analyzer_findings(res.findings)
-            res.n_analyzer_findings = len(real)
-            res.too_complex = any(f.get("meta") for f in res.findings)
-            res.sarif = str(sarif_path.relative_to(self.out_dir))
-            if not self.keep_sarif:
-                sarif_path.unlink(missing_ok=True)
-                res.sarif = None
-        elif res.status == "ok":
-            # GCC should always write the file when asked to.
-            res.status = "bad-sarif"
-            res.error = "compiler produced no SARIF file"
-
-        if log_text.strip():
-            res.log = str(log_path.relative_to(self.out_dir))
-        else:
-            log_path.unlink(missing_ok=True)
-
-        return res
-
-    # -- whole suite -----------------------------------------------------
-
-    def run(
-        self,
-        tests: Sequence[TestCase],
-        progress: Optional[Callable[[int, int, TestResult], None]] = None,
-    ) -> List[TestResult]:
-        self.sarif_dir.mkdir(parents=True, exist_ok=True)
-        self.log_dir.mkdir(parents=True, exist_ok=True)
-        env = self.toolchain.env()
-
-        # Hash the tests actually selected, so a subset run is never
-        # mistaken for a full one when diffing.
-        self._content_hash = self.suite.content_hash(list(tests))
-        try:
-            self._n_tests_in_suite = len(self.suite.tests())
-        except (OSError, ValueError):
-            self._n_tests_in_suite = len(tests)
-
-        results: List[TestResult] = []
-        started = time.time()
-        wall0 = time.monotonic()
-
-        with ThreadPoolExecutor(max_workers=self.jobs) as pool:
-            futures = {pool.submit(self.run_one, t, env): t for t in tests}
-            for n, fut in enumerate(as_completed(futures), 1):
-                res = fut.result()
-                results.append(res)
-                if progress:
-                    progress(n, len(tests), res)
-
-        elapsed = time.monotonic() - wall0
-        results.sort(key=lambda r: r.name)
-        self._write(results, started, elapsed, len(tests))
-        return results
-
-    def _write(self, results: List[TestResult], started: float,
-               elapsed: float, n_tests: int) -> None:
-        with open(self.out_dir / "results.jsonl", "w", encoding="utf-8") as f:
-            for r in results:
-                f.write(json.dumps(asdict(r), sort_keys=True) + "\n")
-
-        manifest = {
-            "kind": "run",
-            "gab_version": __version__,
-            "schema": 1,
-            "started": started,
-            "started_iso": time.strftime("%Y-%m-%dT%H:%M:%S%z",
-                                         time.localtime(started)),
-            "elapsed_wall": elapsed,
-            "n_tests": n_tests,
-            "jobs": self.jobs,
-            "timeout": self.timeout,
-            "analyzer_args": self.analyzer_args,
-            "extra_args": self.extra_args,
-            "toolchain": self.toolchain.identity(),
-            "suite": {
-                "name": self.suite.name,
-                # The adapter behind this instance, which may differ
-                # from the name when one adapter is configured twice.
-                # Lets scorers tell what kind of suite this really is.
-                "adapter": type(self.suite).name,
-                "version": self.suite.version(),
-                "root": str(self.suite.root),
-                # Identifies the exact test data, not just its label.
-                # BenchProctor rotates contents between releases, so a
-                # version string alone cannot tell you whether two runs
-                # saw the same tests.
-                "content_hash": self._content_hash,
-                "n_tests_in_suite": self._n_tests_in_suite,
-                "subset": self._n_tests_in_suite != n_tests,
-                # Recorded so that reports can honour the suite's
-                # scope without needing the suite checkout present.
-                "out_of_scope_categories":
-                    self.suite.out_of_scope_categories(),
-                "cwe_names": {str(k): v
-                              for k, v in self.suite.cwe_names().items()},
-                "cwe_parents": {str(k): v
-                                for k, v in self.suite.cwe_parents().items()},
-            },
-            "host": {
-                "hostname": socket.gethostname(),
-                "machine": platform.machine(),
-                "system": platform.platform(),
-                "cpus": os.cpu_count(),
-                "python": sys.version.split()[0],
-            },
-            "totals": {
-                "cpu_time": sum(r.user_time + r.sys_time for r in results),
-                "max_maxrss_kb": max((r.maxrss_kb for r in results), default=0),
-                "status": _tally(r.status for r in results),
-            },
-        }
-        with open(self.out_dir / "run.json", "w", encoding="utf-8") as f:
-            json.dump(manifest, f, indent=2, sort_keys=True)
-            f.write("\n")
 
 
 def _tally(values) -> Dict[str, int]:
@@ -467,3 +215,284 @@ def write_group_manifest(out_dir: Path, members: Sequence[dict],
     with open(Path(out_dir) / "run.json", "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2, sort_keys=True)
         f.write("\n")
+
+
+# -- the new model: running variants -------------------------------------
+
+@dataclass
+class VariantResult:
+    """One variant's outcome: the findings of all its commands, pooled."""
+
+    name: str                 # "<test case>" or "<test case>/<variant>"
+    test_case: str
+    variant: str
+    suite: str
+    category: Optional[str] = None
+    status: str = "ok"
+    skip_reason: Optional[str] = None
+    expectations: List[dict] = field(default_factory=list)
+    commands: List[dict] = field(default_factory=list)
+    findings: List[dict] = field(default_factory=list)
+    n_analyzer_findings: int = 0
+    too_complex: bool = False
+    invocation: dict = field(default_factory=dict)
+    """SARIF invocation data from the first command, for the common
+    one-command case; per-command data stays in `commands`."""
+    wall_time: float = 0.0
+    user_time: float = 0.0
+    sys_time: float = 0.0
+    maxrss_kb: int = 0
+
+
+def probe_requirement(req, toolchain, cache: dict) -> bool:
+    """Can this machine satisfy a requirement?
+
+    Probes are evaluated once per toolchain and cached: with 64k
+    Juliet cases, checking per test case would dominate the run.
+    """
+    key = (req["kind"], req["value"])
+    if key in cache:
+        return cache[key]
+    ok = True
+    if req["kind"] == "header":
+        src = f"#include <{req['value']}>\n"
+        with tempfile.NamedTemporaryFile("w", suffix=".c",
+                                         delete=False) as f:
+            f.write(src)
+            path = f.name
+        try:
+            argv = list(toolchain.argv) + ["-fsyntax-only", path]
+            code, _sig, _to, *_ = _spawn_and_wait(
+                argv, toolchain.env(), Path(os.devnull), 60.0)
+            ok = (code == 0)
+        except OSError:
+            ok = False
+        finally:
+            os.unlink(path)
+    cache[key] = ok
+    return ok
+
+
+class VariantRunner:
+    """Runs test cases in the variant model.
+
+    One record per variant.  A variant's commands are run
+    independently -- `-fanalyzer` works a translation unit at a time
+    -- and their findings are pooled before matching, because an
+    expectation names a file and line, not a command.
+    """
+
+    def __init__(self, toolchain, suite, out_dir: Path,
+                 analyzer_args: Sequence[str] = DEFAULT_ANALYZER_ARGS,
+                 extra_args: Sequence[str] = (), timeout: float = DEFAULT_TIMEOUT,
+                 jobs: int = 0, keep_sarif: bool = True,
+                 time_report: bool = False, langs: Optional[Sequence[str]] = None):
+        self.toolchain = toolchain
+        self.suite = suite
+        self.out_dir = Path(out_dir)
+        self.analyzer_args = list(analyzer_args)
+        if time_report:
+            self.analyzer_args.append("-ftime-report")
+        self.extra_args = list(extra_args)
+        self.timeout = timeout
+        self.jobs = jobs or (os.cpu_count() or 1)
+        self.keep_sarif = keep_sarif
+        self.langs = list(langs or [])
+        self.sarif_dir = self.out_dir / "sarif"
+        self.log_dir = self.out_dir / "logs"
+        self._probe_cache: Dict[tuple, bool] = {}
+
+    def _run_command(self, cmd, label: str, env) -> dict:
+        sarif_path = self.sarif_dir / f"{label}.sarif"
+        log_path = self.log_dir / f"{label}.txt"
+        argv = [
+            *self.toolchain.argv, *cmd["compile_args"], *self.analyzer_args,
+            f"-fdiagnostics-add-output=sarif:file={sarif_path}",
+            *self.extra_args, "-c", "-o", os.devnull, *cmd["sources"],
+        ]
+        out = {"label": label, "argv": argv, "status": "ok",
+               "findings": [], "sarif": None, "log": None}
+        try:
+            code, sig, timed_out, wall, utime, stime, maxrss = \
+                _spawn_and_wait(argv, env, log_path, self.timeout)
+        except OSError as e:
+            out.update(status="spawn-error", error=str(e))
+            return out
+        out.update(exit_code=code, signal=sig, wall_time=wall,
+                   user_time=utime, sys_time=stime, maxrss_kb=maxrss)
+
+        try:
+            log_text = log_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            log_text = ""
+        if timed_out:
+            out["status"] = "timeout"
+        elif _decode_ice(log_text, sig, timed_out):
+            out["status"] = "ice"
+        elif code not in (0, None):
+            out["status"] = "compile-error"
+
+        if sarif_path.is_file():
+            try:
+                out["findings"] = sarif.parse_findings(sarif_path)
+            except ValueError as e:
+                if out["status"] == "ok":
+                    out["status"] = "bad-sarif"
+                out["error"] = str(e)
+            out["invocation"] = sarif.parse_invocation(sarif_path)
+            out["sarif"] = str(sarif_path.relative_to(self.out_dir))
+            if not self.keep_sarif:
+                sarif_path.unlink(missing_ok=True)
+                out["sarif"] = None
+        elif out["status"] == "ok":
+            out["status"] = "bad-sarif"
+            out["error"] = "compiler produced no SARIF file"
+
+        if log_text.strip():
+            out["log"] = str(log_path.relative_to(self.out_dir))
+        else:
+            log_path.unlink(missing_ok=True)
+        return out
+
+    def run_variant(self, case, variant, env) -> VariantResult:
+        label = case.name if not variant.name else f"{case.name}.{variant.name}"
+        res = VariantResult(
+            name=label, test_case=case.name, variant=variant.name,
+            suite=case.suite, category=case.category,
+            expectations=[e.as_dict() for e in variant.expectations])
+
+        reason = variant.skip_reason
+        if reason is None:
+            for req in variant.requires:
+                r = {"kind": req.kind, "value": req.value,
+                     "packages": req.packages}
+                if not probe_requirement(r, self.toolchain,
+                                         self._probe_cache):
+                    reason = req.describe()
+                    break
+        if reason is not None:
+            res.status = scoring.SKIPPED
+            res.skip_reason = reason
+            return res
+
+        for i, cmd in enumerate(variant.commands):
+            cmd_label = label if len(variant.commands) == 1 \
+                else f"{label}.{i}.{cmd.label()}"
+            out = self._run_command(
+                {"sources": [str(s) for s in cmd.sources],
+                 "compile_args": list(cmd.compile_args)},
+                _safe(cmd_label), env)
+            res.commands.append(out)
+            res.findings.extend(out.get("findings") or [])
+            res.wall_time += out.get("wall_time", 0.0)
+            res.user_time += out.get("user_time", 0.0)
+            res.sys_time += out.get("sys_time", 0.0)
+            res.maxrss_kb = max(res.maxrss_kb, out.get("maxrss_kb", 0))
+
+        # The variant's status is the worst of its commands': a single
+        # ICE must not be hidden by siblings that compiled cleanly.
+        for bad in ("ice", "timeout", "spawn-error", "bad-sarif",
+                    "compile-error"):
+            if any(c["status"] == bad for c in res.commands):
+                res.status = bad
+                break
+        res.invocation = next((c.get("invocation") for c in res.commands
+                               if c.get("invocation")), {})
+        real = sarif.real_analyzer_findings(res.findings)
+        res.n_analyzer_findings = len(real)
+        res.too_complex = any(f.get("meta") for f in res.findings)
+        return res
+
+    def run(self, cases, progress=None) -> List[VariantResult]:
+        """Run every selected variant of every test case."""
+        self.sarif_dir.mkdir(parents=True, exist_ok=True)
+        self.log_dir.mkdir(parents=True, exist_ok=True)
+        env = self.toolchain.env()
+
+        work = [(c, v) for c in cases
+                for v in self.suite.variants(c, self.langs)]
+        self._content_hash = model.content_hash(list(cases))
+        self._n_cases = len(cases)
+        try:
+            self._n_in_suite = len(self.suite.test_cases())
+        except (OSError, ValueError):
+            self._n_in_suite = len(cases)
+
+        results: List[VariantResult] = []
+        started = time.time()
+        t0 = time.monotonic()
+        with ThreadPoolExecutor(max_workers=self.jobs) as pool:
+            futures = {pool.submit(self.run_variant, c, v, env): (c, v)
+                       for c, v in work}
+            for n, fut in enumerate(as_completed(futures), 1):
+                res = fut.result()
+                results.append(res)
+                if progress:
+                    progress(n, len(work), res)
+        elapsed = time.monotonic() - t0
+        results.sort(key=lambda r: r.name)
+        self._write(results, started, elapsed)
+        return results
+
+    def _write(self, results, started: float, elapsed: float) -> None:
+        with open(self.out_dir / "results.jsonl", "w", encoding="utf-8") as f:
+            for r in results:
+                f.write(json.dumps(asdict(r), sort_keys=True) + "\n")
+
+        manifest = {
+            "kind": "run",
+            "schema": 2,
+            "gab_version": __version__,
+            "started": started,
+            "started_iso": time.strftime("%Y-%m-%dT%H:%M:%S%z",
+                                         time.localtime(started)),
+            "elapsed_wall": elapsed,
+            "n_test_cases": self._n_cases,
+            "n_variants": len(results),
+            # Kept so that older tooling and scripts still find a count.
+            "n_tests": len(results),
+            "n_commands": sum(len(r.commands) for r in results),
+            "n_expectations": sum(len(r.expectations) for r in results),
+            "jobs": self.jobs,
+            "timeout": self.timeout,
+            "langs": self.langs,
+            "analyzer_args": self.analyzer_args,
+            "extra_args": self.extra_args,
+            "toolchain": self.toolchain.identity(),
+            "suite": {
+                "name": self.suite.name,
+                "adapter": type(self.suite).name,
+                "version": self.suite.version(),
+                "root": str(self.suite.root),
+                "speed": getattr(self.suite, "speed", "fast"),
+                "content_hash": self._content_hash,
+                "n_tests_in_suite": self._n_in_suite,
+                "subset": self._n_in_suite != self._n_cases,
+                "out_of_scope_categories":
+                    self.suite.out_of_scope_categories(),
+                "cwe_names": {str(k): v
+                              for k, v in self.suite.cwe_names().items()},
+            },
+            "host": {
+                "hostname": socket.gethostname(),
+                "machine": platform.machine(),
+                "system": platform.platform(),
+                "cpus": os.cpu_count(),
+                "python": sys.version.split()[0],
+            },
+            "totals": {
+                "cpu_time": sum(r.user_time + r.sys_time for r in results),
+                "max_maxrss_kb": max((r.maxrss_kb for r in results),
+                                     default=0),
+                "status": _tally(r.status for r in results),
+            },
+        }
+        with open(self.out_dir / "run.json", "w", encoding="utf-8") as f:
+            json.dump(manifest, f, indent=2, sort_keys=True)
+            f.write("\n")
+
+
+
+def _safe(label: str) -> str:
+    """A filename-safe form of a test-case label."""
+    return re.sub(r"[^A-Za-z0-9._+-]", "_", label)
