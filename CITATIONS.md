@@ -16,6 +16,37 @@ Every run directory records the suite version and a `content_hash` over
 the exact test data, which is what makes a published number reproducible.
 
 
+Bundled third-party data
+------------------------
+
+### MITRE CWE catalogue
+
+`gab/data/cwe.json` holds CWE names and ChildOf relations, generated
+from MITRE's published catalogue by `scripts/generate_cwe_data.py`.
+It is committed rather than fetched so that `gab` needs no network at
+runtime -- which matters on test machines that have none -- and so
+that a run's CWE vocabulary changes only in a visible commit.
+
+    Common Weakness Enumeration (CWE), The MITRE Corporation.
+    https://cwe.mitre.org/
+
+CWE is free to use for research, development and commercial purposes
+under the CWE Terms of Use.  Those terms require that any copy
+reproduce MITRE's copyright designation and the licence itself, so the
+full text is committed alongside the data as
+`gab/data/CWE-TERMS-OF-USE.txt`.  The generated file points at it from
+its `_license` and `_terms_of_use` fields, so the obligation travels
+with the data rather than living only in this file.
+
+    Copyright (c) 2006-2026, The MITRE Corporation.
+    CWE, CWSS, CWRAF and the CWE logo are trademarks of
+    The MITRE Corporation.
+
+Regenerate when MITRE publishes a new version:
+
+    python3 scripts/generate_cwe_data.py
+
+
 Currently supported
 -------------------
 

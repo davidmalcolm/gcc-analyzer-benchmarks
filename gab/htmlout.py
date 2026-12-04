@@ -19,6 +19,7 @@ import re
 from datetime import datetime
 from typing import Iterable, List, Optional, Sequence
 
+from gab import cwe as cwedb
 from gab.scoring import category_key
 
 STYLE = """
@@ -56,6 +57,7 @@ tr.oos > td:first-child { border-left: 3px solid #8887;
                           padding-left: 0.45rem; }
 tr.quiet td { opacity: 0.55; }
 .cell.unchanged { background: none; color: inherit; min-width: 0; }
+.cwe { border-bottom: 1px dotted #8887; cursor: help; }
 .oos-tag { font-size: 0.72em; text-transform: uppercase;
            letter-spacing: 0.04em; color: #8889; border: 1px solid #8886;
            border-radius: 3px; padding: 0 0.35em; margin-left: 0.4em;
@@ -305,8 +307,8 @@ def _score_body(report, manifest: dict, run_dir: str, prefix: str,
 
     add("By category", table(
         ["category", "TP", "FP", "FN", "TN", "recall", "precision"],
-        [[esc(name), cc.TP, cc.FP, cc.FN, cc.TN, pct(cc.recall),
-          pct(cc.precision)]
+        [[cwe_span(name, cwe_from_category(name)), cc.TP, cc.FP, cc.FN,
+          cc.TN, pct(cc.recall), pct(cc.precision)]
          for name, cc in sorted(report.by_category.items(),
                                 key=lambda kv: category_key(kv[0]))],
         numeric=[1, 2, 3, 4, 5, 6]), "by-category")
@@ -641,7 +643,9 @@ def render_failures(groups, report, manifest: dict, run_dir: str) -> str:
                      "</p>")
         return document("gab failures", "\n".join(parts))
 
-    overview = [[f"<a href=\"#{esc(slug(cat))}\">{esc(cat)}</a>",
+    overview = [[f"<a href=\"#{esc(slug(cat))}\" "
+                 f"title=\"{esc(cwe_title(cwe_from_category(cat)) or '')}\">"
+                 f"{esc(cat)}</a>",
                  sum(1 for e in v if e["outcome"] == "FP"),
                  sum(1 for e in v if e["outcome"] == "FN")]
                 for cat, v in groups.items()]
@@ -655,7 +659,8 @@ def render_failures(groups, report, manifest: dict, run_dir: str) -> str:
         rows = []
         for e in items:
             cls = "bad" if e["outcome"] == "FP" else "muted"
-            truth = f"CWE-{e['cwe']}" if e["cwe"] else ""
+            truth = (cwe_span(f"CWE-{e['cwe']}", e["cwe"])
+                     if e["cwe"] else "")
             if e["outcome"] == "FN" and e["lines"]:
                 truth += (" at line(s) "
                           + ", ".join(str(n) for n in e["lines"]))
@@ -666,7 +671,7 @@ def render_failures(groups, report, manifest: dict, run_dir: str) -> str:
             ) or "<span class=\"muted\">nothing reported</span>"
             rows.append([
                 f"<span class=\"{cls}\">{esc(e['outcome'])}</span>",
-                esc(e["name"]), esc(truth), reported])
+                esc(e["name"]), truth, reported])
         anchor = slug(category)
         n_fp = sum(1 for e in items if e["outcome"] == "FP")
         n_fn = sum(1 for e in items if e["outcome"] == "FN")
@@ -700,9 +705,32 @@ def heat(ratio: float) -> str:
     return "hsl(0 0% 90%)"
 
 
+def cwe_title(cwe, overrides=None) -> Optional[str]:
+    """Hover text for a CWE: the suite's name if it supplies one,
+    otherwise MITRE's.  Suites win because a suite may deliberately
+    use its own wording for the weakness it is testing."""
+    if cwe is None:
+        return None
+    return (overrides or {}).get(cwe) or cwedb.name(cwe)
+
+
+def cwe_span(text, cwe, overrides=None) -> str:
+    """A CWE reference carrying its name as hover help."""
+    title = cwe_title(cwe, overrides)
+    if not title:
+        return esc(text)
+    return f"<span class=\"cwe\" title=\"{esc(title)}\">{esc(text)}</span>"
+
+
+def cwe_from_category(category) -> Optional[int]:
+    """CASTLE names its categories 'CWE-nnn'; others do not."""
+    m = re.fullmatch(r"CWE-(\d+)", str(category or ""))
+    return int(m.group(1)) if m else None
+
+
 def _cwe_label(cwe, bonus, cwe_names, out_of_scope) -> str:
     label = f"CWE-{cwe}" if cwe is not None else "(none)"
-    title = (cwe_names or {}).get(cwe)
+    title = cwe_title(cwe, cwe_names)
     cell = (f"<span title=\"{esc(title)}\">{esc(label)}</span>"
             if title else esc(label))
     if bonus:

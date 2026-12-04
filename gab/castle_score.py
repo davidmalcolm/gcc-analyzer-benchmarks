@@ -148,6 +148,14 @@ def castle_score(records: Sequence[dict], detect: str = "cwe") -> CastleResult:
               carrying the ground-truth CWE.  Use this for anything
               you intend to compare against published scores.
 
+      "cwe-related"
+              the ground-truth CWE, or one close to it in MITRE's
+              hierarchy.  GCC reporting CWE-690 against a ground truth
+              of CWE-253, or CWE-122 against CWE-787, is not a miss in
+              any sense a reader cares about.  This is also closer to
+              what the CASTLE authors' own code does, which accepts a
+              CWE's parents and children.
+
       any gab matcher name ("path+1", "line", ...): the tool must
               report a finding at the right place, whatever CWE it
               attaches.  Not the published metric, but it answers
@@ -163,7 +171,9 @@ def castle_score(records: Sequence[dict], detect: str = "cwe") -> CastleResult:
     from gab.scoring import BAD_STATUSES, MATCHERS
 
     matcher = None
-    if detect != "cwe":
+    if detect == "cwe-related":
+        pass
+    elif detect != "cwe":
         try:
             matcher = MATCHERS[detect]
         except KeyError:
@@ -185,7 +195,12 @@ def castle_score(records: Sequence[dict], detect: str = "cwe") -> CastleResult:
         cwe = gt.get("cwe")
         findings = analyzer_findings(rec)
         n = len(findings)
-        if matcher is None:
+        if detect == "cwe-related":
+            from gab import cwe as cwedb
+            reported = reported_cwes(rec)
+            correct = (vulnerable and cwe is not None
+                       and any(cwedb.related(cwe, r) for r in reported))
+        elif matcher is None:
             correct = (vulnerable and cwe is not None
                        and cwe in reported_cwes(rec))
         else:
