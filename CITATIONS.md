@@ -189,6 +189,8 @@ https://samate.nist.gov/SARD/
 
 Cite the specific test-case set used rather than SARD as a whole.
 
+Overview here: https://csiac.dtic.mil/articles/sard-thousands-of-reference-programs-for-software-assurance/
+
 
 The tools we check ourselves against
 ------------------------------------

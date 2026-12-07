@@ -5,11 +5,10 @@
 TODO
 ====
 
-Status as of 2026-11-26.  Run, score and diff all work end to end
-against BenchProctor and CASTLE on my laptop, and work well enough
+Status as of 2026-12-07.  Run, score and diff all work end to end
+against BenchProctor, CASTLE, and ITC on my laptop, and work well enough
 on a compile-farm machine to do (very) basic validation of candidate
-patches for GCC (some tests fail with `compile-error` due to missing
-headers).
+patches for GCC (some tests are skipped due to missing headers).
 
 What exists: `gab suites`, `gab toolchains`, `gab run`, `gab score`,
 `gab diff`, `gab show`.  Run directories hold raw SARIF, flattened
@@ -52,10 +51,24 @@ Open decisions
   mostly penalises adjacent-but-correct CWEs (253 vs 690, 761 vs 401).
 
 
+Ongoing
+-------
+
+* Keep CITATIONS.md current as suites are added.  Juliet and SARD
+  already have entries there, under "Planned"; BenchProctor's entry
+  pins a release, which needs updating whenever we move to a new one.
+
+* Extend the test suite as features land.  132 tests exist (`./run-tests`),
+  covering every command in every output format, every matching rule, and
+  the compiler-failure paths.  They need neither a GCC nor a benchmark
+  checkout: `tests/fixtures.py` generates a synthetic suite and a stub
+  compiler that fakes ICEs, hangs and truncated SARIF on demand.  Not yet
+  covered: the suite adapters against real BenchProctor/CASTLE layouts,
+  and `Runner` parallelism under load.
+
+
 Near-term
 ---------
-
-* Get all benchmarks running on cfarm box (or skip missing dependencies).
 
 * Validate `gab score` against the manual numbers in
   https://gcc.gnu.org/bugzilla/show_bug.cgi?id=128852 whenever that bug
@@ -146,18 +159,6 @@ Near-term
   timing-sensitive runs must be serial and that RSS is the trustworthy
   metric.
 
-* Extend the test suite as features land.  132 tests exist (`./run-tests`),
-  covering every command in every output format, every matching rule, and
-  the compiler-failure paths.  They need neither a GCC nor a benchmark
-  checkout: `tests/fixtures.py` generates a synthetic suite and a stub
-  compiler that fakes ICEs, hangs and truncated SARIF on demand.  Not yet
-  covered: the suite adapters against real BenchProctor/CASTLE layouts,
-  and `Runner` parallelism under load.
-
-* Keep CITATIONS.md current as suites are added.  Juliet and SARD
-  already have entries there, under "Planned"; BenchProctor's entry
-  pins a release, which needs updating whenever we move to a new one.
-
 * `failures` command should show `compile-error` results
 
 * We should smoketest invoking the toolchain with a trivial .c file
@@ -182,37 +183,6 @@ Medium-term
   multi-file test cases and `omitgood`/`omitbad` build variants, which
   the current single-file `TestCase` model does not express.
 
-* **The multi-file test case problem** (raised by the ITC suite; the
-  largest open design question).  `TestCase` currently conflates three
-  things that ITC pulls apart:
-
-  | concept | today | what ITC needs |
-  |---|---|---|
-  | **job** -- what the runner executes | = the test | several sources, plus `-I` for a subdir header |
-  | **test case** -- the suite's unit of grouping | = the file | a directory, e.g. 199231 |
-  | **expectation** -- one ground-truth claim | = the file's verdict | 15 CWE-1335 sites in `bit_shift.c`, plus likely-FP sites |
-
-  Proposed terminology is those three words: **job**, **test case**,
-  **expectation**.  Scoring moves from per-file to *per-expectation*
-  ("was a CWE-1335 reported at bit_shift.c:NNN").  BenchProctor and
-  CASTLE become the degenerate case -- one test case = one job = one
-  expectation -- so their numbers must not move; that is the
-  regression test for the refactor.
-
-  Worth deciding early: ITC ground truth is *already SARIF*
-  (manifest.sarif).  Modelling an expectation as a SARIF result,
-  rather than inventing our own shape, would make the ITC adapter
-  nearly trivial and should fit the other SARD suites too.
-
-  Scope warning: this touches the data model, runner, run-directory
-  layout, scoring, diff and every report, and it is a **breaking
-  change to the run format** -- old run directories will not re-score,
-  so `schema: 1` needs bumping.  Agree the model before writing code.
-
-  Until then gab/suites/itc.py makes simplifying assumptions; see its
-  FIXMEs.  It has already earned its place by finding a GCC 17
-  regression against GCC 16.
-
 * Other suites: the CASTLE paper has a handy catalog of suites (might
   be in the repo also)
 
@@ -227,17 +197,9 @@ Medium-term
   as no -- SARIF has nowhere natural to put peak RSS, TN or FN -- but an
   export path costs little.
 
-* Debug mode adding `analyzer-graphs=yes` to the SARIF output options,
-  for investigating a specific false result.
-
 * First-class support for slotting in a custom `cc1`, for bisecting which
   commit changed a result.  Possible today via `extra_args`/`env` in
   config, but undocumented and untested.
-
-* Validate on the aarch64 compile farm box.  Nothing has run outside this
-  laptop.  Config already expands `$VAR`/`~` so one file can serve both;
-  that is untested.  Note the cfarm box is Rocky Linux and shared, so
-  timing there is noisier still.
 
 * Optimization level: GCC's -fanalyzer runs relatively late compared to
   other analysis tools, and is affected by the optimization level, and
