@@ -150,6 +150,16 @@ what that git repo had.
 GCC analyzer improvements driven by this suite are tracked in
 https://gcc.gnu.org/bugzilla/show_bug.cgi?id=129005
 
+### A Taxonomy of Buffer Overflows (SARD testsuite 89)
+
+"A Taxonomy of Buffer Overflows for Evaluating
+Static and Dynamic Software Testing Tools"
+Kendra Kratkiewicz, Richard Lippmann
+
+https://samate.nist.gov/SARD/test-suites/89
+
+https://www.ll.mit.edu/r-d/publications/taxonomy-buffer-overflows-evaluating-static-and-dynamic-software-testing-tools
+
 
 Planned
 -------

@@ -5,9 +5,10 @@
 
 https://samate.nist.gov/SARD/test-suites
 
-A SARD download contains a `manifest.sarif`: a JSON object with a
-`testCases` array, each entry carrying an `identifier` and a `sarif`
-log describing that test case's sources and ground truth.
+A SARD download contains a `manifest.sarif` or a `sarifs.json`:
+a JSON object with a `testCases` array, each entry carrying an
+`identifier` and a `sarif` log describing that test case's
+sources and ground truth.
 
 The ground truth is SARIF, which maps onto the model directly:
 
@@ -212,3 +213,26 @@ class Itc(SardSuite):
         # the defect under test.
         "-Wno-int-conversion",
     )
+
+@register
+class Sard89(SardSuite):
+    """'A Taxonomy of Buffer Overflows' (SARD testsuite 89)
+
+    https://samate.nist.gov/SARD/test-suites/89
+
+    Download:
+      https://samate.nist.gov/SARD/downloads/test-suites/2014-06-08-a-taxonomy-of-buffer-overflows.zip
+      sha256 79ab9203a8e66271ad623a9feef19c32a6a10e2cebbdf54fd3c4d7c01cad6e80
+    and point the config at a directory containing an unzipped copy:
+      unzip 2014-06-08-a-taxonomy-of-buffer-overflows.zip -d 2014-06-08-a-taxonomy-of-buffer-overflows-unzipped
+    """
+
+    name = "sard-89"
+    speed = "fast"
+
+    COMPILE_ARGS = (
+    )
+
+    def __init__(self, root: Path, options=None):
+        self.MANIFEST = Path('sarifs.json')
+        super().__init__(root, options)

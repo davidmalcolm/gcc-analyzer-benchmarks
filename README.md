@@ -18,6 +18,8 @@ config: /home/dmalcolm/coding/gcc-analyzer-benchmarks/config.json
                      /home/dmalcolm/coding/benchmark-suites/CASTLE-Benchmark
   itc                  100 cases    100 variants   1804 expectations (1214 fail, 590 pass)    9 categories  [fast]  v2022-03-29T11:22:37-04:00
                      /home/dmalcolm/coding/benchmark-suites/2016-09-12-itc-benchmarks-unzipped
+  sard-89             1164 cases   1164 variants   1164 expectations (873 fail, 291 pass)    0 categories  [fast]  v2022-03-29T16:37:01-04:00
+                     /home/dmalcolm/coding/benchmark-suites/2014-06-08-a-taxonomy-of-buffer-overflows-unzipped
 ```
 
 See CITATIONS.md for more details of which 3rd-party suites this can run.

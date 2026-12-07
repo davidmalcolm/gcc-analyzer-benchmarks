@@ -51,6 +51,9 @@
     },
     "itc": {
       "path": "${HOME}/coding/benchmark-suites/2016-09-12-itc-benchmarks-unzipped"
+    },
+    "sard-89": {
+      "path": "${HOME}/coding/benchmark-suites/2014-06-08-a-taxonomy-of-buffer-overflows-unzipped"
     }
   },
 

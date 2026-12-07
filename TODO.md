@@ -6,7 +6,7 @@ TODO
 ====
 
 Status as of 2026-12-07.  Run, score and diff all work end to end
-against BenchProctor, CASTLE, and ITC on my laptop, and work well enough
+against BenchProctor, CASTLE, ITC, and SARD-89 on my laptop, and work well enough
 on a compile-farm machine to do (very) basic validation of candidate
 patches for GCC (some tests are skipped due to missing headers).
 
