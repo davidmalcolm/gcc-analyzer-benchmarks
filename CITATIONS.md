@@ -211,9 +211,27 @@ Ideas for other suites
   "FormAI Dataset is a large collection of AI-generated compilable and
   independent C programs with vulnerability classification."
 
+
+Rejected suites
+---------------
+
+### Draper VDISC
+
 * https://arxiv.org/abs/1807.04320
   "Automated Vulnerability Detection in Source Code Using Deep Representation Learning"
     https://osf.io/d45bw/overview
-    "The dataset consists of the source code of 1.27 million functions
-    mined from open source software, labeled by static analysis for
-    potential vulnerabilities."
+
+1.27M **function bodies** mined from open source, in three HDF5 files
+(~1 GB), labelled by static analysis for five coarse CWE buckets.
+
+Three separate problems:
+
+1. **Not compilable.**  These are bare functions, not translation
+   units: no includes, no type definitions, no callers.  `-fanalyzer`
+   needs something it can compile.
+2. **Labels are static-analyser output**, so the comparison measures
+   agreement with another tool rather than ground truth — and the
+   authors' own labelling tool had its own false-positive rate.
+3. **HDF5 needs a third-party reader** (`h5py`), against the project's
+   no-dependencies rule.  Converting offline would be possible, but
+   problems 1 and 2 are the real blockers.

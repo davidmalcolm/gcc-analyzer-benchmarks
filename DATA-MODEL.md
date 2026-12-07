@@ -325,26 +325,6 @@ Two things the model must handle:
 The existing adapter takes 15.2s in `tests()` versus ~0.02s for every
 other suite, which is what motivated the caching TODO.
 
-### Draper VDISC — a poor fit, and worth recording why
-
-1.27M **function bodies** mined from open source, in three HDF5 files
-(~1 GB), labelled by static analysis for five coarse CWE buckets.
-
-Three separate problems:
-
-1. **Not compilable.**  These are bare functions, not translation
-   units: no includes, no type definitions, no callers.  `-fanalyzer`
-   needs something it can compile.
-2. **Labels are static-analyser output**, so the comparison measures
-   agreement with another tool rather than ground truth — and the
-   authors' own labelling tool had its own false-positive rate.
-3. **HDF5 needs a third-party reader** (`h5py`), against the project's
-   no-dependencies rule.  Converting offline would be possible, but
-   problems 1 and 2 are the real blockers.
-
-Recommendation: do not implement.  Recorded here so the question does
-not have to be re-opened.
-
 
 Cross-cutting concepts
 ----------------------
