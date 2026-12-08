@@ -50,6 +50,164 @@ Open decisions
   exactly, so a CWE-aware rule changes nothing there, and on CASTLE it
   mostly penalises adjacent-but-correct CWEs (253 vs 690, 761 vs 401).
 
+* **An "on the side" record of ground truth we disagree with.**  Not
+  built; design sketched below, decision open.
+
+  We keep accumulating cases where a suite's label and the analyzer's
+  output disagree and the analyzer is not obviously in the wrong.  They
+  are currently scattered through this file as prose.  They are not all
+  the same thing, and the five kinds want different responses:
+
+  1. **The verdict label is simply wrong.**  CASTLE's six "not
+     vulnerable" files with unchecked `socket()` fds.  Reportable
+     upstream, and these do get fixed, so the disagreement is
+     *temporary*.
+  2. **The suite is right under its own property, and so are we.**
+     See the worked example below.  Nobody will fix this; the
+     disagreement is *permanent*.
+  3. **The suite's *configuration* metadata is wrong** -- data model,
+     language version, required headers.  SV-COMP's seven mislabelled
+     ILP32 tasks.  Also reportable upstream, but *not* a dispute: see
+     "scoring, not the run" below.  Belongs in the adapter as an
+     override table, next to the existing `GCC14_DOWNGRADES` and
+     `-std=gnu17` workarounds.
+  4. **Convention mismatch** -- CASTLE marking the allocation site
+     where GCC reports where the last reference dies.  A matcher
+     problem, already handled by `path+1`.  Must *not* become a
+     per-test annotation.
+  5. **Real-but-different bug** -- the 11 CASTLE files above.  A
+     global scoring policy question, not a per-test fact.
+
+  Only kinds 1 and 2 belong in an overlay, and they should be
+  distinguishable, precisely because one is expected to disappear and
+  the other never will.
+
+  Worked example of kind 2, from the PR127569 A/B run on aarch64
+  (control vs experiment, 2026-12-08): "analyzer: complain about
+  returning freed pointers" takes `return_freed_ptr` from 1/18 to
+  18/18, and costs exactly 10 new FPs, all the same Juliet idiom --
+  `CWE415_Double_Free__malloc_free_<type>_{42,61}_good`, 5 types x 2
+  flow variants of one function:
+
+      static char *goodB2GSource(char *data)
+      {
+        data = (char *)malloc(100UL);
+        if (data == 0) ldv_exit_2(-1);
+        free((void *)data);
+        return data;          // "return of freed pointer"
+      }
+
+  The caller assigns the result and never touches it.  SV-COMP's
+  `valid-memsafety` is valid-free AND valid-deref AND valid-memtrack,
+  and a dangling value that is never dereferenced or re-freed violates
+  none of the three -- so the suite's label is correct under its own
+  property.  C11 6.2.4 (and DR 260) make the value indeterminate after
+  `free`, so copying it is UB -- so GCC is correct too.  This is a
+  disagreement about the property, not a mislabelled test.
+
+  Design, if we build it:
+
+  - **Disputes apply to the *scoring* of a run, not to the run.**  A
+    dispute is a policy applied to fixed observations, exactly like a
+    matcher (`--match`, `--compare-matchers`), not an observation in
+    its own right.  The run does embed the suite's ground truth, and
+    that stays: the run records what the suite said, pinned by
+    `content_hash` -- data; the overlay is our commentary on it --
+    opinion, and opinions get revised.  The decisive argument is the
+    trend series, which needs to re-score *old* runs under a *revised*
+    overlay; bake disputes in at run time and discovering that a
+    dispute was wrong means re-running every GCC release to fix the
+    plot.  Scoring-time makes it a re-score of run directories we
+    already have, which is what the run/score split was built for.
+
+    Corollary, and a useful test for what the overlay may contain:
+    **if applying it would change the compile command, it is not a
+    dispute.**  That is what separates kind 3 from kind 1 -- a wrong
+    data model cannot be fixed at scoring time, so it is an adapter
+    override, not an overlay entry.
+
+  - **An overlay file per suite, never a patched fork.**  The thing to
+    preserve above all is that `gab` can still produce *the suite's own
+    number*; that is what makes `gab score` checkable against
+    BenchProctor's scorer and against published CASTLE figures.  Same
+    reasoning that already keeps `out_of_scope_categories()` out of
+    `score` by default.  Commit the overlay to this repo rather than
+    keeping it beside the suite checkout -- it needs review, it needs
+    to be hashable for the provenance point below, and a run on a
+    network-less test box must not depend on fetching it.  Same
+    argument CITATIONS.md already makes for `gab/data/cwe.json`.
+
+  - **The score output must pin the overlay.**  The run is immutable
+    and the overlay is not, so a score is only reproducible if it
+    records *which* overlay produced it: a version or content hash in
+    the JSON, the way the run manifest carries `content_hash` and the
+    toolchain identity.  This is the hook the published trend series
+    needs -- each point says "scored under overlay X", so a figure
+    that moved because the overlay changed is distinguishable from one
+    that moved because GCC did.  Without it, scoring-time disputes are
+    reproducible in principle and untraceable in practice.
+  - **Annotate by default, apply only on request.**  `score` prints the
+    suite's number with an `N disputed` banner; `--apply-disputes`
+    prints both numbers side by side, never just the flattering one.
+  - **A caveat in the output whenever any dispute is active**, so we
+    are reminded without having to go looking.  Reuse the existing
+    mechanism rather than inventing one: `diff.py` already has
+    `warn(scope, message)` with scopes `results` and `perf`, rendered
+    by `gab diff` under `!! caveats on these results:` and carried
+    into the JSON as `caveats`.  Disputes are a `results` caveat.
+    `gab score` has no caveat channel today -- only the `!! N test(s)
+    excluded from scoring` banner -- so it needs one, and the two
+    should look alike, since both say "this number is not the naive
+    reading of the suite".  "Active" should mean *consulted by this
+    run*, not merely present in the overlay file: a dispute against a
+    test the run skipped, or that upstream has since fixed, must not
+    raise a caveat, or the caveat becomes background noise and stops
+    being read.  Since disputes are scoring-time, "active" is a
+    property of a *score*: `score` and `diff` raise the caveat, while
+    `run` and `show` say nothing about disputes at all.
+  - **Every dispute carries a rationale**, and an upstream link and
+    status where applicable.  If a dispute cannot be written down that
+    way, it is not one.
+  - **`gab diff` must flag disputes added between the two runs.**
+    "Score improved because GCC changed" and "score improved because we
+    added ten disputes" must never look alike.
+  - **Key on test name plus a content hash.**  BenchProctor
+    deliberately renames files between releases, so a name-keyed
+    overlay goes stale invisibly.  Warn when content moves under a
+    dispute -- the same skew detection `diff.py` already does for
+    revisions.
+
+  On how much this matters: for the tool's main job -- acceptance-testing
+  candidate GCC patches against trunk -- disputes are low-stakes, because
+  what we read there is the *delta* between two runs, and a dispute
+  applied to both sides cancels.  Today's ten would have shown up as
+  "+17 TP, +10 FP, all one idiom" either way.  The stakes are in the
+  other use we want: published historical trends across GCC releases,
+  which are absolute numbers, standing alone, read by people who cannot
+  see the overlay.  There the hazard is real -- a dispute added in 2027
+  silently lifts every figure from 2019 onwards -- and the points above
+  are what defuse it.  Worth being explicit that the trend series is
+  the demanding consumer here, and designing for it rather than for the
+  patch-acceptance case.
+
+  Suggested first step: **annotate-only, no scoring change at all.**  A
+  JSON file per suite plus a marker in the output gets most of the
+  value -- we can see what we dispute and justify a published number --
+  for very little machinery, and it subsumes the upstream-report
+  tracking currently kept as prose under "Issues to raise with the
+  suites", so `gab` could re-check those against each new suite
+  release.  The scoring semantics (interaction with the macro-average,
+  with CASTLE Score, with diff exit codes) is where the complexity
+  lives and can be deferred.
+
+  Open question: does a dispute attach to the **expectation**
+  or to the **test case**?  The ten above are "this file's `pass`
+  expectation is wrong for property X" -- expectation-level.  The
+  CASTLE ones are closer to "this whole file is mislabelled".
+  Expectation-level is strictly more expressive and matches the data
+  model's current granularity, at the cost of being more verbose to
+  write by hand.
+
 
 Ongoing
 -------
