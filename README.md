@@ -20,6 +20,8 @@ config: /home/dmalcolm/coding/gcc-analyzer-benchmarks/config.json
                      /home/dmalcolm/coding/benchmark-suites/2016-09-12-itc-benchmarks-unzipped
   sard-89             1164 cases   1164 variants   1164 expectations (873 fail, 291 pass)    0 categories  [fast]  v2022-03-29T16:37:01-04:00
                      /home/dmalcolm/coding/benchmark-suites/2014-06-08-a-taxonomy-of-buffer-overflows-unzipped
+  sv-comp            20625 cases  20625 variants  20653 expectations (10361 fail, 10292 pass)    5 categories  [slow]  vgit-033f2a20c93
+                     /home/dmalcolm/coding/benchmark-suites/sv-benchmarks
 ```
 
 See CITATIONS.md for more details of which 3rd-party suites this can run.

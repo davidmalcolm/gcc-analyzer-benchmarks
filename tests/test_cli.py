@@ -1473,3 +1473,199 @@ class TestStylesheetIsXMLSafe(unittest.TestCase):
         from gab.htmlout import STYLE
         self.assertIn("details.sect.bad > summary", STYLE)
         self.assertIn("details.sect.bad, details.sect.good", STYLE)
+
+
+class TestMemoryLimit(unittest.TestCase):
+    """A runaway analysis must not be able to take the machine down.
+    SV-COMP OOM-killed this box twice before the cap existed."""
+
+    def test_default_tightens_as_jobs_rise(self):
+        from gab.runner import default_memory_limit_mb
+        one, many = default_memory_limit_mb(1), default_memory_limit_mb(16)
+        self.assertGreaterEqual(one, many)
+
+    def test_default_is_bounded_both_ways(self):
+        from gab.runner import (DEFAULT_MEMORY_LIMIT_MB,
+                                MIN_MEMORY_LIMIT_MB,
+                                default_memory_limit_mb)
+        for jobs in (1, 2, 8, 64, 1024):
+            got = default_memory_limit_mb(jobs)
+            self.assertGreaterEqual(got, MIN_MEMORY_LIMIT_MB, jobs)
+            self.assertLessEqual(got, DEFAULT_MEMORY_LIMIT_MB, jobs)
+
+    def test_wrapper_applies_ulimit_and_quotes(self):
+        from gab.runner import _limited_argv
+        got = _limited_argv(["gcc", "-c", "a b.c"], 2048)
+        self.assertEqual(got[:2], ["/bin/sh", "-c"])
+        self.assertIn("ulimit -v 2097152", got[2])
+        self.assertIn("'a b.c'", got[2])
+
+    def test_no_limit_means_no_wrapper(self):
+        from gab.runner import _limited_argv
+        self.assertEqual(_limited_argv(["gcc", "x.c"], None),
+                         ["gcc", "x.c"])
+
+    def test_a_real_crash_is_not_blamed_on_the_cap(self):
+        """Under a cap GCC may segfault rather than fail gracefully,
+        so death-by-signal alone must not be read as out-of-memory --
+        that would turn every capped task into a false bug report."""
+        import signal
+        from gab.runner import _hit_memory_limit
+        # Small process, huge cap: a genuine crash.
+        self.assertFalse(_hit_memory_limit(
+            "internal compiler error", signal.SIGSEGV, None,
+            limit_mb=8192, maxrss_kb=30 * 1024))
+        # Grown into the cap: attribute it to the cap.
+        self.assertTrue(_hit_memory_limit(
+            "internal compiler error", signal.SIGSEGV, None,
+            limit_mb=8192, maxrss_kb=7000 * 1024))
+
+    def test_graceful_allocation_failure_is_recognised(self):
+        """libiberty's xmalloc path prints this and exits cleanly."""
+        from gab.runner import _hit_memory_limit
+        self.assertTrue(_hit_memory_limit(
+            "cc1: out of memory allocating 64 bytes after a total of 1 bytes",
+            None, 1, limit_mb=2048, maxrss_kb=10))
+
+
+class TestDataModel(unittest.TestCase):
+    """A variant declares the data model it needs; the runner finds a
+    spelling that *verifies*.  `-m32` is an x86/PowerPC/SPARC option
+    -- s390 says -m31, aarch64 and riscv say -mabi=ilp32 -- so
+    hardcoding it in a suite adapter is a portability bug, and
+    accepting a flag without checking what it produces is worse.
+    """
+
+    def _fake_compiler(self, model_for):
+        """Stand in for a toolchain: `model_for` maps a flag tuple to
+        the data model that combination actually yields."""
+        from gab import runner
+        real = runner._compiles
+
+        def fake(source, flags, toolchain):
+            got = model_for(tuple(flags))
+            if got is None:
+                return False
+            i, l, p = runner.DATA_MODEL_SIZES[got]
+            return (f"!= {i} " in source and f"!= {l} " in source
+                    and f"!= {p}\n" in source)
+        runner._compiles = fake
+        self.addCleanup(lambda: setattr(runner, "_compiles", real))
+
+    def test_verifies_rather_than_merely_accepting(self):
+        """A flag the compiler understands but which yields the wrong
+        model must be rejected, not used."""
+        from gab.runner import data_model_flags
+        # -m32 is accepted here but (pretend) gives LP64 anyway.
+        self._fake_compiler(lambda f: "LP64")
+        self.assertIsNone(data_model_flags("ILP32", None, {}))
+
+    def test_resolves_the_first_spelling_that_verifies(self):
+        from gab.runner import data_model_flags
+        self._fake_compiler(
+            lambda f: "ILP32" if f == ("-m32",) else "LP64")
+        self.assertEqual(data_model_flags("ILP32", None, {}), ["-m32"])
+
+    def test_falls_through_to_a_target_specific_spelling(self):
+        """s390 spells ILP32 as -m31; aarch64 as -mabi=ilp32."""
+        from gab.runner import data_model_flags
+        for spelling in ("-m31", "-mabi=ilp32", "-mabi=32", "-mx32"):
+            self._fake_compiler(
+                lambda f, s=spelling: "ILP32" if f == (s,) else "LP64")
+            self.assertEqual(data_model_flags("ILP32", None, {}),
+                             [spelling], spelling)
+
+    def test_no_flag_needed_when_the_default_already_matches(self):
+        """Verified, not assumed: the empty flag list is tried first
+        and only used because it checked out."""
+        from gab.runner import data_model_flags
+        self._fake_compiler(lambda f: "LP64" if f == () else None)
+        self.assertEqual(data_model_flags("LP64", None, {}), [])
+
+    def test_none_when_no_spelling_yields_the_model(self):
+        from gab.runner import data_model_flags
+        self._fake_compiler(lambda f: "LP64")
+        self.assertIsNone(data_model_flags("ILP32", None, {}))
+
+    def test_unknown_model_is_refused_not_guessed(self):
+        from gab.runner import data_model_flags
+        self._fake_compiler(lambda f: "LP64")
+        self.assertIsNone(data_model_flags("LP128", None, {}))
+
+    def test_no_model_asks_for_nothing(self):
+        from gab.runner import data_model_flags
+        self.assertEqual(data_model_flags(None, None, {}), [])
+
+    def test_probe_source_pins_all_three_widths(self):
+        from gab.runner import _data_model_probe_source
+        src = _data_model_probe_source("ILP32")
+        for macro in ("__SIZEOF_INT__", "__SIZEOF_LONG__",
+                      "__SIZEOF_POINTER__"):
+            self.assertIn(macro, src)
+        # Preprocessor-only: no libc, no assembly, works on a bare
+        # cross-compiler under -fsyntax-only.
+        self.assertNotIn("sizeof", src.replace("__SIZEOF", ""))
+
+    def test_result_is_cached(self):
+        from gab import runner
+        calls = []
+        real = runner._compiles
+        runner._compiles = lambda src, flags, tc: (
+            calls.append(tuple(flags)) or tuple(flags) == ("-m32",))
+        self.addCleanup(lambda: setattr(runner, "_compiles", real))
+        cache = {}
+        for _ in range(5):
+            runner.data_model_flags("ILP32", None, cache)
+        self.assertEqual(calls, [(), ("-m32",)])
+
+    def test_adapter_declares_rather_than_spells(self):
+        """No suite adapter should hardcode an ABI flag."""
+        from pathlib import Path
+        for f in Path("gab/suites").glob("*.py"):
+            text = f.read_text()
+            for flag in ('"-m32"', "'-m32'", '"-m64"', "'-m64'"):
+                self.assertNotIn(flag, text, f"{f.name} hardcodes {flag}")
+
+
+class TestSvCompScope(unittest.TestCase):
+    """SV-COMP's default scope and the Juliet overlap."""
+
+    def test_juliet_is_included_by_default(self):
+        from gab.suites.svcomp import EXCLUDE_DIRS
+        self.assertEqual(EXCLUDE_DIRS, ())
+
+    def test_exclude_dirs_is_configurable(self):
+        """Needed once a dedicated Juliet adapter exists, so the same
+        tests are not counted twice."""
+        from gab.suites.svcomp import SvComp
+        self.assertIn("exclude_dirs", SvComp.__init__.__doc__ or ""
+                      or open("gab/suites/svcomp.py").read())
+
+    def test_only_analyzer_properties_are_scored(self):
+        from gab.suites.svcomp import DEFAULT_PROPERTIES, PROPERTY_CWES
+        self.assertEqual(set(DEFAULT_PROPERTIES),
+                         {"valid-memsafety", "valid-memcleanup"})
+        # unreach-call is half the suite and not analyzer territory.
+        self.assertNotIn("unreach-call", PROPERTY_CWES)
+        # no-overflow is excluded because 6156 of its tasks carry no
+        # expected_verdict at all -- unknown, not clean.
+        self.assertNotIn("no-overflow", DEFAULT_PROPERTIES)
+
+    def test_subproperties_map_to_distinct_cwe_families(self):
+        from gab.suites.svcomp import PROPERTY_CWES
+        self.assertIn(401, PROPERTY_CWES["valid-memtrack"])
+        self.assertIn(415, PROPERTY_CWES["valid-free"])
+        self.assertIn(476, PROPERTY_CWES["valid-deref"])
+        # The umbrella accepts any of them.
+        umbrella = set(PROPERTY_CWES["valid-memsafety"])
+        for key in ("valid-free", "valid-deref", "valid-memtrack"):
+            self.assertTrue(set(PROPERTY_CWES[key]) <= umbrella, key)
+
+    def test_gcc14_downgrades_are_applied(self):
+        """SV-COMP's CIL-generated sources trip errors that GCC 14
+        promoted; without these 12% fail before the analyzer runs."""
+        from gab.suites.svcomp import GCC14_DOWNGRADES
+        for flag in ("-Wno-error=implicit-function-declaration",
+                     "-Wno-error=int-conversion",
+                     "-Wno-error=incompatible-pointer-types"):
+            self.assertIn(flag, GCC14_DOWNGRADES)

@@ -19,7 +19,8 @@ from gab.castle_score import castle_score
 from gab.config import (expand, load_config, suite_adapter,
                         suite_options, suite_root)
 from gab.term import make_palette
-from gab.runner import (DEFAULT_TIMEOUT, VariantRunner, is_group,
+from gab.runner import (DEFAULT_MEMORY_LIMIT_MB, DEFAULT_TIMEOUT,
+                        VariantRunner, is_group,
                         load_group, load_run,
                         write_group_manifest)
 from gab.model import TestCase
@@ -315,6 +316,9 @@ def _run_single(args, cfg, toolchain, suite_name: str, out_dir: Path,
         keep_sarif=not args.no_sarif,
         time_report=args.time_report,
         langs=[l.strip() for l in (args.langs or "").split(",") if l.strip()],
+        memory_limit_mb=(None if args.memory_limit == 0
+                         else args.memory_limit),
+        memory_budget_mb=args.memory_budget,
     )
 
     if not args.json:
@@ -327,7 +331,11 @@ def _run_single(args, cfg, toolchain, suite_name: str, out_dir: Path,
               f"({len(tests)} cases, {n_var} variants)")
         print(f"out       : {out_dir}")
         if not as_member:
-            print(f"jobs      : {runner.jobs}")
+            print(f"jobs      : {runner.jobs}"
+              + (f"  (memory cap {runner.memory_limit_mb} MiB each"
+                 + (f", {runner.memory_budget_mb} MiB total"
+                    if runner.memory_budget_mb else "") + ")"
+                 if runner.memory_limit_mb else "  (no memory cap)"))
         print()
 
     # Keep stdout pure JSON: progress and per-test problems go to stderr.
@@ -1364,6 +1372,16 @@ def build_parser() -> argparse.ArgumentParser:
                    help="extra compiler argument (repeatable)")
     s.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT,
                    metavar="SECONDS")
+    s.add_argument("--memory-budget", type=int, metavar="MB",
+                   help="total memory the whole run may use, divided "
+                        "between the jobs.  Use this when something "
+                        "else is sharing the machine.")
+    s.add_argument("--memory-limit", type=int, metavar="MB", default=-1,
+                   help="address-space cap per compiler process; 0 "
+                        "disables.  The default divides 80%% of "
+                        "available memory between the jobs, so a "
+                        "runaway analysis cannot take the machine "
+                        "down however high -j is set.")
     s.add_argument("--no-sarif", action="store_true",
                    help="discard raw SARIF after extracting findings")
     s.add_argument("--force", action="store_true",

@@ -160,6 +160,14 @@ https://samate.nist.gov/SARD/test-suites/89
 
 https://www.ll.mit.edu/r-d/publications/taxonomy-buffer-overflows-evaluating-static-and-dynamic-software-testing-tools
 
+### SV-COMP
+
+https://gitlab.com/sosy-lab/benchmarking/sv-benchmarks
+From SV-COMP: https://sv-comp.sosy-lab.org/
+This embeds part of the Juliet testsuite, but also many other tests.
+The harness only runs part of the sv-benchmarks C suite;
+see `gab/suites/svcomp.py` for more information.
+
 
 Planned
 -------
@@ -214,10 +222,6 @@ have that the harness measures what the suite's authors intended.
 
 Ideas for other suites
 ----------------------
-
-* https://gitlab.com/sosy-lab/benchmarking/sv-benchmarks
-  From SV-COMP: https://sv-comp.sosy-lab.org/
-  This embeds the Juliet testsuite, but also many other tests.
 
 * https://github.com/FormAI-Dataset
   "FormAI Dataset is a large collection of AI-generated compilable and

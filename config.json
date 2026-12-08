@@ -54,6 +54,9 @@
     },
     "sard-89": {
       "path": "${HOME}/coding/benchmark-suites/2014-06-08-a-taxonomy-of-buffer-overflows-unzipped"
+    },
+    "sv-comp": {
+      "path": "${HOME}/coding/benchmark-suites/sv-benchmarks"
     }
   },
 

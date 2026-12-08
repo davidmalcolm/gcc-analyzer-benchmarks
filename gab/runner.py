@@ -39,6 +39,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import signal
 import socket
 import sys
@@ -66,6 +67,40 @@ ICE_MARKERS = (
 )
 
 
+#: What a compiler says when the allocator finally refuses it.
+_OOM_MARKERS = (
+    "out of memory",
+    "memory exhausted",
+    "cannot allocate memory",
+    "std::bad_alloc",
+    "Killed",
+)
+
+
+def _hit_memory_limit(log_text: str, sig, code, limit_mb=None,
+                      maxrss_kb: int = 0) -> bool:
+    """Did this process die for want of memory rather than from a bug?
+
+    The distinction matters: under a cap, GCC does not always fail
+    gracefully.  Refused memory early enough it segfaults and prints
+    "internal compiler error", which would otherwise be filed as a
+    compiler crash -- a false bug report, and an expensive one to
+    chase.  So when a limit is in force and the process died
+    abnormally having grown near it, attribute that to the limit.
+    """
+    low = log_text.lower()
+    if any(m.lower() in low for m in _OOM_MARKERS):
+        return True
+    if sig == signal.SIGKILL or code == 137:
+        return True
+    if limit_mb and sig is not None:
+        # Died by signal with a cap in force.  Treat it as the cap if
+        # it had grown into the same order of magnitude; a crash at
+        # 30 MiB under an 8 GiB cap is a real crash.
+        return maxrss_kb >= limit_mb * 1024 * 0.5
+    return False
+
+
 def _decode_ice(status_text: str, sig: Optional[int], timed_out: bool) -> bool:
     if timed_out:
         return False
@@ -75,12 +110,70 @@ def _decode_ice(status_text: str, sig: Optional[int], timed_out: bool) -> bool:
     return any(m.lower() in low for m in ICE_MARKERS)
 
 
+#: Default address-space cap per compiler process, in MiB.  Without
+#: one, a single runaway analysis can exhaust the machine and take the
+#: whole run -- and everything else on the box -- down with it, which
+#: is a far worse outcome than failing that one test.  SV-COMP found
+#: this the hard way.  Generous enough that ordinary compiles never
+#: notice; small enough that several in parallel cannot exhaust a
+#: typical machine.
+DEFAULT_MEMORY_LIMIT_MB = 8192
+
+#: Never cap below this: a legitimate analysis that needs more than a
+#: gigabyte is unusual but not pathological.
+MIN_MEMORY_LIMIT_MB = 1024
+
+
+def default_memory_limit_mb(jobs: int) -> int:
+    """A cap that `jobs` concurrent compilers cannot use to exhaust
+    the machine.
+
+    A fixed cap is the wrong shape: 8 GiB is generous for one process
+    and catastrophic for eight on a 32 GiB box.  Since a third of
+    SV-COMP's tasks ask for more than a gigabyte under -fanalyzer,
+    that is not a theoretical concern -- it is how this was found.
+
+    Budget 80% of currently-available memory, split across the jobs,
+    so the limit tightens as parallelism rises.
+    """
+    available_mb = 0
+    try:
+        with open("/proc/meminfo", encoding="ascii") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    available_mb = int(line.split()[1]) // 1024
+                    break
+    except (OSError, ValueError, IndexError):
+        pass
+    if not available_mb:
+        return DEFAULT_MEMORY_LIMIT_MB
+    per_job = int(available_mb * 0.8) // max(1, jobs)
+    return max(MIN_MEMORY_LIMIT_MB, min(DEFAULT_MEMORY_LIMIT_MB, per_job))
+
+
+def _limited_argv(argv: Sequence[str], memory_limit_mb: Optional[int]):
+    """Wrap argv so the child caps its own address space.
+
+    posix_spawn cannot set rlimits, and preexec_fn is unsafe in a
+    threaded program, so the limit is applied by a shell that then
+    execs the compiler.  The shell costs about a millisecond and
+    leaves the process tree shape -- and so wait4's rusage -- intact.
+    """
+    if not memory_limit_mb:
+        return list(argv)
+    quoted = " ".join(shlex.quote(a) for a in argv)
+    return ["/bin/sh", "-c",
+            f"ulimit -v {memory_limit_mb * 1024} 2>/dev/null; exec {quoted}"]
+
+
 def _spawn_and_wait(argv: Sequence[str], env: Dict[str, str],
-                    log_path: Path, timeout: float):
+                    log_path: Path, timeout: float,
+                    memory_limit_mb: Optional[int] = None):
     """Run argv, redirecting stdout+stderr to log_path.
 
     Returns (exit_code, sig, timed_out, wall, user, sys, maxrss_kb).
     """
+    argv = _limited_argv(argv, memory_limit_mb)
     file_actions = [
         (os.POSIX_SPAWN_OPEN, 0, os.devnull, os.O_RDONLY, 0o666),
         (os.POSIX_SPAWN_OPEN, 1, str(log_path),
@@ -254,14 +347,24 @@ def probe_requirement(req, toolchain, cache: dict) -> bool:
     if key in cache:
         return cache[key]
     ok = True
-    if req["kind"] == "header":
-        src = f"#include <{req['value']}>\n"
+    if req["kind"] in ("header", "target"):
+        # A "target" probe compiles a trivial file with the flags the
+        # variant needs.  That is portable in a way a header check is
+        # not: -m32 is an x86/ppc/sparc option that simply does not
+        # exist on aarch64, so asking for gnu/stubs-32.h there would
+        # fail for the right reason but suggest the wrong fix.
+        if req["kind"] == "target":
+            src = "int main(void) { return 0; }\n"
+        else:
+            src = f"#include <{req['value']}>\n"
         with tempfile.NamedTemporaryFile("w", suffix=".c",
                                          delete=False) as f:
             f.write(src)
             path = f.name
         try:
-            argv = list(toolchain.argv) + ["-fsyntax-only", path]
+            extra = (req["value"].split()
+                     if req["kind"] == "target" else [])
+            argv = list(toolchain.argv) + extra + ["-fsyntax-only", path]
             code, _sig, _to, *_ = _spawn_and_wait(
                 argv, toolchain.env(), Path(os.devnull), 60.0)
             ok = (code == 0)
@@ -286,7 +389,10 @@ class VariantRunner:
                  analyzer_args: Sequence[str] = DEFAULT_ANALYZER_ARGS,
                  extra_args: Sequence[str] = (), timeout: float = DEFAULT_TIMEOUT,
                  jobs: int = 0, keep_sarif: bool = True,
-                 time_report: bool = False, langs: Optional[Sequence[str]] = None):
+                 time_report: bool = False,
+                 langs: Optional[Sequence[str]] = None,
+                 memory_limit_mb: Optional[int] = -1,
+                 memory_budget_mb: Optional[int] = None):
         self.toolchain = toolchain
         self.suite = suite
         self.out_dir = Path(out_dir)
@@ -298,6 +404,19 @@ class VariantRunner:
         self.jobs = jobs or (os.cpu_count() or 1)
         self.keep_sarif = keep_sarif
         self.langs = list(langs or [])
+        # A budget caps what the whole run may use, which is what you
+        # actually care about when something else is sharing the
+        # machine -- a per-process cap times -j is an awkward way to
+        # say "do not take more than 4 GiB".
+        if memory_budget_mb:
+            self.memory_limit_mb = max(MIN_MEMORY_LIMIT_MB // 4,
+                                       memory_budget_mb // max(1, self.jobs))
+        elif memory_limit_mb == -1:
+            # -1 means "choose for me", distinct from None ("no cap").
+            self.memory_limit_mb = default_memory_limit_mb(self.jobs)
+        else:
+            self.memory_limit_mb = memory_limit_mb
+        self.memory_budget_mb = memory_budget_mb
         self.sarif_dir = self.out_dir / "sarif"
         self.log_dir = self.out_dir / "logs"
         self._probe_cache: Dict[tuple, bool] = {}
@@ -308,18 +427,29 @@ class VariantRunner:
         argv = [
             *self.toolchain.argv, *cmd["compile_args"], *self.analyzer_args,
             f"-fdiagnostics-add-output=sarif:file={sarif_path}",
-            *self.extra_args, "-c", "-o", os.devnull, *cmd["sources"],
+            # -S, not -c: the analyzer runs during compilation
+            # proper, so the object file is never wanted, and
+            # stopping before the assembler avoids failures that have
+            # nothing to do with analysis.  SV-COMP has tasks whose
+            # 64-bit constants cannot be relocated into a 32-bit
+            # object -- the analysis succeeds and emits every finding,
+            # then `as` fails and the whole result was being thrown
+            # away.  Verified to give identical findings, slightly
+            # faster.
+            *self.extra_args, "-S", "-o", os.devnull, *cmd["sources"],
         ]
         out = {"label": label, "argv": argv, "status": "ok",
                "findings": [], "sarif": None, "log": None}
         try:
             code, sig, timed_out, wall, utime, stime, maxrss = \
-                _spawn_and_wait(argv, env, log_path, self.timeout)
+                _spawn_and_wait(argv, env, log_path, self.timeout,
+                                self.memory_limit_mb)
         except OSError as e:
             out.update(status="spawn-error", error=str(e))
             return out
         out.update(exit_code=code, signal=sig, wall_time=wall,
-                   user_time=utime, sys_time=stime, maxrss_kb=maxrss)
+                   user_time=utime, sys_time=stime, maxrss_kb=maxrss,
+                   memory_limit_mb=self.memory_limit_mb)
 
         try:
             log_text = log_path.read_text(encoding="utf-8", errors="replace")
@@ -327,6 +457,13 @@ class VariantRunner:
             log_text = ""
         if timed_out:
             out["status"] = "timeout"
+        elif _hit_memory_limit(log_text, sig, code,
+                               self.memory_limit_mb, maxrss):
+            # Distinct from an ICE: the compiler did not malfunction,
+            # it was refused memory.  Worth seeing separately, because
+            # it says something about the analyzer's appetite rather
+            # than its correctness.
+            out["status"] = "out-of-memory"
         elif _decode_ice(log_text, sig, timed_out):
             out["status"] = "ice"
         elif code not in (0, None):
@@ -362,6 +499,22 @@ class VariantRunner:
             expectations=[e.as_dict() for e in variant.expectations])
 
         reason = variant.skip_reason
+
+        # Resolve the data model before anything else: a variant whose
+        # model this toolchain cannot produce must be skipped, never
+        # built with the wrong one.
+        model_flags = []
+        if reason is None and variant.data_model:
+            model_flags = data_model_flags(variant.data_model,
+                                           self.toolchain,
+                                           self._probe_cache)
+            if model_flags is None:
+                reason = (f"toolchain cannot target "
+                          f"{variant.data_model}; tried "
+                          + ", ".join(DATA_MODEL_FLAGS.get(
+                              variant.data_model, ())))
+                model_flags = []
+
         if reason is None:
             for req in variant.requires:
                 r = {"kind": req.kind, "value": req.value,
@@ -380,7 +533,7 @@ class VariantRunner:
                 else f"{label}.{i}.{cmd.label()}"
             out = self._run_command(
                 {"sources": [str(s) for s in cmd.sources],
-                 "compile_args": list(cmd.compile_args)},
+                 "compile_args": list(model_flags) + list(cmd.compile_args)},
                 _safe(cmd_label), env)
             res.commands.append(out)
             res.findings.extend(out.get("findings") or [])
@@ -455,6 +608,8 @@ class VariantRunner:
             "n_expectations": sum(len(r.expectations) for r in results),
             "jobs": self.jobs,
             "timeout": self.timeout,
+            "memory_limit_mb": self.memory_limit_mb,
+            "memory_budget_mb": self.memory_budget_mb,
             "langs": self.langs,
             "analyzer_args": self.analyzer_args,
             "extra_args": self.extra_args,
@@ -496,3 +651,99 @@ class VariantRunner:
 def _safe(label: str) -> str:
     """A filename-safe form of a test-case label."""
     return re.sub(r"[^A-Za-z0-9._+-]", "_", label)
+
+
+# -- data models ---------------------------------------------------------
+
+#: How each data model might be spelled, most common first.  GCC has
+#: no portable option here: `-m32` exists only on i386, PowerPC, SPARC
+#: and GCN; s390 spells it `-m31`; aarch64, riscv and MIPS use
+#: `-mabi=`.  So a suite declares the model it needs and the runner
+#: finds a spelling this toolchain accepts, or reports that it cannot.
+DATA_MODEL_FLAGS = {
+    # -mx32 is x86-64's own ILP32 ABI: 32-bit pointers, 64-bit
+    # registers.  Safe to offer now that candidates are verified
+    # rather than merely accepted.
+    "ILP32": ("-m32", "-m31", "-mabi=ilp32", "-mabi=32", "-mx32"),
+    "LP64": ("-m64", "-mabi=lp64", "-mabi=64"),
+}
+
+#: int, long, pointer widths in bytes.
+DATA_MODEL_SIZES = {
+    "ILP32": (4, 4, 4),
+    "LP64": (4, 8, 8),
+}
+
+
+def _data_model_probe_source(model: str) -> Optional[str]:
+    """A translation unit that compiles only under `model`.
+
+    `sizeof` is not available to the preprocessor, but GCC predefines
+    the widths as macros, so this is a pure `#if` and needs no
+    assembly, no linking and no libc -- it works under
+    -fsyntax-only on a bare cross-compiler.
+    """
+    sizes = DATA_MODEL_SIZES.get(model)
+    if not sizes:
+        return None
+    i, l, p = sizes
+    return (f"#if __SIZEOF_INT__ != {i} || __SIZEOF_LONG__ != {l} "
+            f"|| __SIZEOF_POINTER__ != {p}\n"
+            f"#error wrong data model for {model}\n"
+            f"#endif\n")
+
+
+def data_model_flags(model: Optional[str], toolchain,
+                     cache: Dict[tuple, object]) -> Optional[List[str]]:
+    """Flags that give `model` on this toolchain, or None if it cannot.
+
+    LP64 is resolved explicitly rather than assumed.  Assuming it is
+    the quiet failure: on a 32-bit-default toolchain an LP64 task
+    would compile against sources whose typedefs expect 64 bits and
+    silently analyse a different program, with nothing skipped and no
+    error to notice.
+    """
+    if not model:
+        return []
+    key = ("data-model", model)
+    if key in cache:
+        return cache[key]
+
+    source = _data_model_probe_source(model)
+    if source is None:
+        cache[key] = None
+        return None
+
+    # Try the empty flag list first: if the toolchain already gives
+    # this model there is no need to ask for it, and on a target with
+    # no spelling at all that is the only way to get it.
+    resolved = None
+    for flag in ("",) + DATA_MODEL_FLAGS.get(model, ()):
+        flags = [flag] if flag else []
+        if _compiles(source, flags, toolchain):
+            resolved = flags
+            break
+    cache[key] = resolved
+    return resolved
+
+
+def _compiles(source: str, flags: Sequence[str], toolchain) -> bool:
+    """Does this source compile with these flags?
+
+    Verification, not acceptance: a flag being understood says
+    nothing about what it produces, and building a task under the
+    wrong data model is exactly the silent wrong answer the model
+    declaration exists to prevent.
+    """
+    with tempfile.NamedTemporaryFile("w", suffix=".c", delete=False) as f:
+        f.write(source)
+        path = f.name
+    try:
+        argv = list(toolchain.argv) + list(flags) + ["-fsyntax-only", path]
+        code, _sig, _to, *_ = _spawn_and_wait(
+            argv, toolchain.env(), Path(os.devnull), 60.0)
+        return code == 0
+    except OSError:
+        return False
+    finally:
+        os.unlink(path)

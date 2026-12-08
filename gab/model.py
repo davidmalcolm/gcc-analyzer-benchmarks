@@ -71,6 +71,15 @@ class Expectation:
 
     kind: str = FAIL
     cwe: Optional[int] = None
+    cwes: Tuple[int, ...] = ()
+    """Acceptable CWEs when there is no single one.
+
+    SV-COMP states a property over the whole program -- "this program
+    violates valid-deref" -- with no line number, so the CWE family is
+    the only thing distinguishing "found the bug" from "found some
+    other bug".  Used *only* when the expectation has no location:
+    where a line pins the claim down, CWE identity is deliberately
+    ignored (see DATA-MODEL.md)."""
     locations: Tuple[Location, ...] = ()
     category: Optional[str] = None
     message: Optional[str] = None
@@ -80,6 +89,9 @@ class Expectation:
     def is_fail(self) -> bool:
         return self.kind == FAIL
 
+    def accepted_cwes(self) -> Tuple[int, ...]:
+        return self.cwes or ((self.cwe,) if self.cwe else ())
+
     def ident(self) -> str:
         """Stable identity, for diffing runs.
 
@@ -88,13 +100,22 @@ class Expectation:
         """
         sites = ",".join(f"{Path(l.file).name}:{l.line}"
                          for l in self.locations) or "-"
-        prefix = f"CWE-{self.cwe}:" if self.cwe else ""
+        if self.cwe:
+            prefix = f"CWE-{self.cwe}:"
+        elif self.cwes:
+            # A set is usually a property family (SV-COMP's
+            # valid-deref and friends); name it rather than listing
+            # nine CWEs in every identifier.
+            prefix = f"{self.category}:" if self.category else "cwes:"
+        else:
+            prefix = ""
         return f"{prefix}{self.kind}@{sites}"
 
     def as_dict(self) -> dict:
         return {
             "kind": self.kind,
             "cwe": self.cwe,
+            "cwes": list(self.cwes),
             "category": self.category,
             "message": self.message,
             "locations": [{"file": l.file, "line": l.line}
@@ -157,6 +178,14 @@ class Variant:
     expectations: Tuple[Expectation, ...] = ()
     language: str = "c"
     lang_version: Optional[str] = None
+    data_model: Optional[str] = None
+    """The data model this variant's sources assume: "ILP32" or
+    "LP64".  Declared rather than spelled as a flag, because the
+    spelling is target-specific -- x86 and PowerPC say -m32, s390
+    says -m31, aarch64 and riscv say -mabi=ilp32.  The runner knows
+    the toolchain's target and resolves it; see
+    gab.runner.data_model_flags."""
+
     requires: Tuple[Requirement, ...] = ()
     skip_reason: Optional[str] = None
     """Set by the adapter when it already knows this cannot run, e.g.
@@ -176,6 +205,7 @@ class Variant:
             "name": self.name,
             "language": self.language,
             "lang_version": self.lang_version,
+            "data_model": self.data_model,
             "commands": [
                 {"sources": [str(s) for s in c.sources],
                  "compile_args": list(c.compile_args)}

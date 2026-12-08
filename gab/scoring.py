@@ -282,14 +282,26 @@ def expectation_matched(expectation: dict, findings: Sequence[dict],
                         matcher: Matcher) -> List[dict]:
     """Findings that satisfy an expectation.
 
-    `locations` are alternatives: a finding at any of them counts.  An
-    expectation with no location is a claim about the whole variant,
-    satisfied by any analyzer finding.
+    `locations` are alternatives: a finding at any of them counts.
+
+    An expectation with **no location** is a claim about the whole
+    variant -- SV-COMP says "this program violates valid-deref" and
+    names no line.  There the CWE family is the only thing separating
+    "found the bug" from "found a different bug", so it is applied;
+    CWE relatedness is used, so a child or parent of the stated
+    weakness counts.  Where a location *is* given, CWE identity is
+    deliberately ignored: the line pins the claim down, and suites
+    disagree with GCC about taxonomy more often than about position.
     """
-    lines = [l["line"] for l in expectation.get("locations") or []
-             if l.get("line") is not None]
-    files = {Path(l["file"]).name
-             for l in expectation.get("locations") or [] if l.get("file")}
+    locations = expectation.get("locations") or []
+    lines = [l["line"] for l in locations if l.get("line") is not None]
+    files = {Path(l["file"]).name for l in locations if l.get("file")}
+
+    # Only an explicit `cwes` set turns CWE filtering on.  A single
+    # `cwe` is descriptive -- CASTLE labels a clean file with the
+    # weakness it is *about*, and any finding there is a false
+    # positive regardless of what GCC called it.
+    accepted = expectation.get("cwes") or []
 
     out = []
     for f in findings:
@@ -299,6 +311,11 @@ def expectation_matched(expectation: dict, findings: Sequence[dict],
                 continue
         if lines and not matcher(f, lines):
             continue
+        if accepted and not locations:
+            from gab import cwe as cwedb
+            got = f.get("cwes") or []
+            if not any(cwedb.related(a, g) for a in accepted for g in got):
+                continue
         out.append(f)
     return out
 

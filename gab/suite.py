@@ -169,4 +169,4 @@ def _load_builtin() -> None:
     _loaded = True
     # sard.py supersedes the original itc.py, which is kept
     # unimported until its remaining suites are ported.
-    from gab.suites import benchproctor, castle, sard  # noqa: F401
+    from gab.suites import benchproctor, castle, sard, svcomp  # noqa: F401
