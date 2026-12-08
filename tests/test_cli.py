@@ -17,6 +17,7 @@ import re
 import xml.etree.ElementTree as ET
 import shutil
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -1669,3 +1670,64 @@ class TestSvCompScope(unittest.TestCase):
                      "-Wno-error=int-conversion",
                      "-Wno-error=incompatible-pointer-types"):
             self.assertIn(flag, GCC14_DOWNGRADES)
+
+
+class TestTimeoutKillsTheWholeTree(unittest.TestCase):
+    """`gcc` is a driver that forks cc1 and waits.  Killing only the
+    pid we spawned leaves cc1 running, reparented and unaccounted
+    for -- observed in the wild as 12 leaked cc1 holding 16 GiB
+    against an 8 GiB budget, with every timeout making it worse."""
+
+    def test_child_is_put_in_its_own_process_group(self):
+        import inspect
+        from gab import runner
+        src = inspect.getsource(runner._spawn_and_wait)
+        self.assertIn("setpgroup=0", src)
+
+    def test_timeout_kills_the_group_not_the_process(self):
+        import inspect
+        from gab import runner
+        src = inspect.getsource(runner._spawn_and_wait)
+        self.assertIn("os.killpg", src)
+        # The bare kill must survive only as the no-process-group
+        # fallback, guarded by own_group.
+        self.assertIn("if own_group:", src)
+
+    def test_a_timeout_leaves_nothing_behind(self):
+        """End to end: time out a real compile and check the tree is
+        gone.  Skipped where there is no compiler to run."""
+        import os
+        import shutil
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        from gab.runner import _spawn_and_wait
+        from gab.toolchain import Toolchain
+
+        gcc = shutil.which("gcc")
+        if not gcc:
+            self.skipTest("no gcc")
+
+        # A source big enough that -fanalyzer cannot finish quickly.
+        body = ["int sink(int);", "int main(void) {", "  int t = 0;"]
+        for i in range(400):
+            body.append(f"  int a{i} = sink({i}); if (a{i}) t += a{i} * {i};")
+        body += ["  return t;", "}"]
+        src = Path(tempfile.mkdtemp()) / "big.c"
+        src.write_text("\n".join(body))
+        log = Path(tempfile.mkdtemp()) / "log.txt"
+
+        def count():
+            out = subprocess.run(["bash", "-c", "pgrep -c cc1 || echo 0"],
+                                 capture_output=True, text=True).stdout
+            return int(out.strip() or 0)
+
+        before = count()
+        _code, _sig, timed_out, *_ = _spawn_and_wait(
+            [gcc, "-fanalyzer", "-S", "-o", os.devnull, str(src)],
+            Toolchain("t", [gcc]).env(), log, 0.5)
+        if not timed_out:
+            self.skipTest("compile finished before the timeout")
+        time.sleep(2)
+        self.assertLessEqual(count(), before,
+                             "a cc1 outlived its driver")

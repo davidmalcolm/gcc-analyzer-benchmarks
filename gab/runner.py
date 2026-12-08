@@ -181,7 +181,24 @@ def _spawn_and_wait(argv: Sequence[str], env: Dict[str, str],
         (os.POSIX_SPAWN_DUP2, 1, 2),
     ]
     t0 = time.monotonic()
-    pid = os.posix_spawn(argv[0], list(argv), env, file_actions=file_actions)
+    # Put the child in its own process group so that a timeout can
+    # kill the whole tree.  `gcc` is only a driver: it forks cc1 and
+    # waits.  Killing just the pid we spawned leaves cc1 running,
+    # reparented to init or the user's systemd, still burning CPU and
+    # memory that nothing is accounting for -- the run then exceeds
+    # both its -j and its memory budget, and every timeout makes it
+    # worse.  Observed in the wild: 12 leaked cc1 holding 16 GiB
+    # against an 8 GiB budget.
+    try:
+        pid = os.posix_spawn(argv[0], list(argv), env,
+                             file_actions=file_actions, setpgroup=0)
+        own_group = True
+    except (TypeError, NotImplementedError, OSError):
+        # Very old or unusual platform: fall back to killing the one
+        # process, which is what we did before.
+        pid = os.posix_spawn(argv[0], list(argv), env,
+                             file_actions=file_actions)
+        own_group = False
 
     timed_out = threading.Event()
     reaped = threading.Event()
@@ -193,7 +210,10 @@ def _spawn_and_wait(argv: Sequence[str], env: Dict[str, str],
             return
         timed_out.set()
         try:
-            os.kill(pid, signal.SIGKILL)
+            if own_group:
+                os.killpg(pid, signal.SIGKILL)
+            else:
+                os.kill(pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
             pass
 
@@ -204,6 +224,14 @@ def _spawn_and_wait(argv: Sequence[str], env: Dict[str, str],
     finally:
         reaped.set()
         timer.cancel()
+        if own_group and timed_out.is_set():
+            # The driver is reaped, but a grandchild may have been
+            # forked between the killpg and now, or have ignored the
+            # first signal.  Sweep the group once more.
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
     wall = time.monotonic() - t0
 
     if os.WIFSIGNALED(status):
