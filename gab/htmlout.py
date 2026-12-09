@@ -15,6 +15,7 @@ result reads the same way whichever format you looked at.
 from __future__ import annotations
 
 import html
+import math
 import re
 from datetime import datetime
 from typing import Iterable, List, Optional, Sequence
@@ -98,7 +99,32 @@ nav.toc a:hover { text-decoration: underline; }
 .controls { margin: 0.5rem 0; }
 .controls a { font-size: 0.85em; color: #8889; margin-right: 0.8rem; }
 
+/* Charts.  Inline SVG with no script: a native title element gives a
+   hover tooltip, which is all the interactivity a mailable, offline
+   single file can honestly offer.  Marks are blue and status-red, both
+   unused by the good/bad language above, so a chart never looks like a
+   verdict.  Colours validated with scripts/validate_palette.py. */
+svg.chart { display: block; max-width: 100%; height: auto;
+            margin: 0.8rem 0; }
+svg.chart .bar { fill: #2b6cb0; }
+svg.chart .bar.timeout { fill: #c02020; }
+svg.chart .line { fill: none; stroke: #2b6cb0; stroke-width: 2;
+                  stroke-linejoin: round; }
+svg.chart .dot { fill: #2b6cb0; }
+svg.chart .axis { stroke: #8888; stroke-width: 1; fill: none; }
+svg.chart .grid { stroke: #8883; stroke-width: 1; }
+svg.chart .mark { stroke: #e0b000; stroke-width: 2;
+                  stroke-dasharray: 4 3; }
+svg.chart text { fill: #767676; font: 11px system-ui, sans-serif; }
+svg.chart text.key { fill: #111; }
+
 @media (prefers-color-scheme: dark) {
+  svg.chart .bar { fill: #63a4e0; }
+  svg.chart .bar.timeout { fill: #f25555; }
+  svg.chart .line { stroke: #63a4e0; }
+  svg.chart .dot { fill: #63a4e0; }
+  svg.chart text { fill: #9a9a9a; }
+  svg.chart text.key { fill: #e8e8e8; }
   .good, a.good, a.good:visited { color: #4ad06a; }
   .bad, a.bad, a.bad:visited { color: #ff6b6b; }
   details.sect.bad > summary { color: #ff6b6b; }
@@ -249,17 +275,249 @@ def tint(text: str, direction: str) -> str:
 
 # -- whole-report renderers ---------------------------------------------
 
-def render_score(report, manifest: dict, run_dir: str, castle=None) -> str:
+def dur(s: float) -> str:
+    """A duration short enough for an axis tick.
+
+    Three significant figures throughout: %g's default of six turns a
+    99th percentile into "26.8999s", which invites reading precision
+    into a number whose run-to-run spread is several percent.
+    """
+    if s is None:
+        return ""
+    if s < 1:
+        return f"{s * 1000:.3g}ms"
+    if s < 60:
+        return f"{s:.3g}s"
+    if s < 3600:
+        return f"{s / 60:.3g}m"
+    return f"{s / 3600:.3g}h"
+
+
+def secs(t: float) -> str:
+    """A timeout, always in seconds.
+
+    `--timeout` takes seconds, so an axis of candidate timeouts reading
+    "1.5m" makes the reader convert before they can use the number.
+    """
+    return f"{t:g}s"
+
+
+def nice_step(top: float, n: int = 4) -> float:
+    """A round gridline interval giving about `n` lines up to `top`."""
+    if top <= 0:
+        return 1.0
+    raw = top / n
+    mag = 10.0 ** math.floor(math.log10(raw))
+    for m in (1, 2, 2.5, 5):
+        if raw <= m * mag:
+            return m * mag
+    return 10 * mag
+
+
+def _svg(inner: str, w: int, h: int, label: str) -> str:
+    """An inline SVG figure.
+
+    Carries its own namespace because the page is served as XHTML, and
+    a role/aria-label so the chart announces itself to a screen reader
+    -- the table beside it is the accessible fallback for the values.
+    """
+    return (f"<svg class=\"chart\" xmlns=\"http://www.w3.org/2000/svg\" "
+            f"viewBox=\"0 0 {w} {h}\" width=\"{w}\" height=\"{h}\" "
+            f"role=\"img\" aria-label=\"{esc(label)}\">{inner}</svg>")
+
+
+def timing_histogram(summary: dict, w: int = 720, h: int = 240) -> str:
+    """Wall time by log2 bucket, counts on a log axis.
+
+    The count axis is logarithmic and says so.  The distribution spans
+    four orders of magnitude -- on sv-comp, ~11000 tests in the 0.25s
+    bucket against ~150 in the 32s one -- and on a linear axis the slow
+    cluster, which is the only part anyone reads this chart to find,
+    is a sub-pixel sliver.
+    """
+    bins = summary.get("bins") or []
+    n_to = summary.get("n_timeout") or 0
+    if not bins:
+        return ""
+    pad_l, pad_r, pad_t, pad_b = 52, 12, 24, 42
+    pw, ph = w - pad_l - pad_r, h - pad_t - pad_b
+    gap = 14 if n_to else 0      # keep the timeout bar visually apart
+    cols = len(bins) + (1 if n_to else 0)
+    cw = (pw - gap) / cols
+
+    def fy(c):          # log10(count) + 1, so a count of 1 still shows
+        return math.log10(c) + 1.0
+
+    top = max(fy(max(b["count"] for b in bins)), fy(n_to) if n_to else 0)
+    parts = []
+
+    for p in range(1, int(math.floor(top)) + 1):   # 1, 10, 100, ...
+        y = pad_t + ph - (p / top) * ph
+        parts.append(f"<line class=\"grid\" x1=\"{pad_l}\" y1=\"{y:.1f}\" "
+                     f"x2=\"{pad_l + pw}\" y2=\"{y:.1f}\" />")
+        parts.append(f"<text x=\"{pad_l - 6}\" y=\"{y + 4:.1f}\" "
+                     f"text-anchor=\"end\">{10 ** (p - 1)}</text>")
+
+    for i, b in enumerate(bins + ([{"lo": None, "hi": None,
+                                    "count": n_to}] if n_to else [])):
+        is_to = b["lo"] is None
+        bh = (fy(b["count"]) / top) * ph
+        x = pad_l + i * cw + (gap if is_to else 0)
+        y = pad_t + ph - bh
+        cls = "bar timeout" if is_to else "bar"
+        if is_to:
+            tip = f"timed out: {b['count']} tests"
+        else:
+            tip = (f"{dur(b['lo'])} to {dur(b['hi'])}: "
+                   f"{b['count']} tests")
+        parts.append(
+            f"<rect class=\"{cls}\" x=\"{x + 1:.1f}\" y=\"{y:.1f}\" "
+            f"width=\"{max(1.0, cw - 2):.1f}\" height=\"{bh:.1f}\">"
+            f"<title>{esc(tip)}</title></rect>")
+        # Label every other bucket boundary; all of them collide.
+        # Boundaries are powers of two, so print them exactly rather
+        # than through dur(), which would render 128s as "2.13m".
+        if not is_to and i % 2 == 0:
+            lo_v = b["lo"]
+            tick = (f"{lo_v * 1000:g}ms" if lo_v < 1 else f"{lo_v:g}s")
+            parts.append(
+                f"<text x=\"{x + cw / 2:.1f}\" y=\"{pad_t + ph + 14}\" "
+                f"text-anchor=\"middle\">{esc(tick)}</text>")
+        if is_to:
+            parts.append(
+                f"<text class=\"key\" x=\"{x + cw / 2:.1f}\" "
+                f"y=\"{pad_t + ph + 14}\" text-anchor=\"middle\">"
+                f"timed out</text>")
+
+    parts.append(f"<line class=\"axis\" x1=\"{pad_l}\" y1=\"{pad_t + ph}\" "
+                 f"x2=\"{pad_l + pw}\" y2=\"{pad_t + ph}\" />")
+    parts.append(f"<text x=\"{pad_l}\" y=\"{h - 8}\">wall time "
+                 f"(log2 buckets)</text>")
+    parts.append(f"<text x=\"0\" y=\"11\">tests (log scale)</text>")
+    return _svg("".join(parts), w, h,
+                "Histogram of per-test wall time, log2 buckets, "
+                "logarithmic count axis")
+
+
+def timeout_cost_chart(summary: dict, w: int = 720, h: int = 230) -> str:
+    """Tests lost against candidate timeout: the decision chart.
+
+    Reads directly as "set the timeout here, lose this many".  A knee
+    means a cluster of tests sits just above that point, which is the
+    thing you want to not cut through.
+    """
+    curve = summary.get("curve") or []
+    if len(curve) < 2:
+        return ""
+    pad_l, pad_r, pad_t, pad_b = 52, 64, 24, 42
+    pw, ph = w - pad_l - pad_r, h - pad_t - pad_b
+    xs = [c["timeout"] for c in curve]
+    lo, hi = math.log10(min(xs)), math.log10(max(xs))
+    peak = max(c["total_lost"] for c in curve) or 1
+    step = nice_step(peak)
+    top = math.ceil(peak / step) * step
+
+    def px(t):
+        return pad_l + (0 if hi == lo else
+                        (math.log10(t) - lo) / (hi - lo)) * pw
+
+    def py(n):
+        return pad_t + ph - (n / top) * ph
+
+    parts = []
+    v = 0.0
+    while v <= top + 1e-9:
+        y = py(v)
+        parts.append(f"<line class=\"grid\" x1=\"{pad_l}\" y1=\"{y:.1f}\" "
+                     f"x2=\"{pad_l + pw}\" y2=\"{y:.1f}\" />")
+        parts.append(f"<text x=\"{pad_l - 6}\" y=\"{y + 4:.1f}\" "
+                     f"text-anchor=\"end\">{v:g}</text>")
+        v += step
+
+    cur = summary.get("timeout")
+    if cur and min(xs) <= cur <= max(xs):
+        x = px(cur)
+        parts.append(f"<line class=\"mark\" x1=\"{x:.1f}\" y1=\"{pad_t}\" "
+                     f"x2=\"{x:.1f}\" y2=\"{pad_t + ph}\" />")
+        parts.append(f"<text class=\"key\" x=\"{x - 5:.1f}\" "
+                     f"y=\"{pad_t + 10}\" text-anchor=\"end\">"
+                     f"current ({esc(secs(cur))})</text>")
+
+    d = " ".join(("M" if i == 0 else "L")
+                 + f"{px(c['timeout']):.1f},{py(c['total_lost']):.1f}"
+                 for i, c in enumerate(curve))
+    parts.append(f"<path class=\"line\" d=\"{d}\" />")
+
+    for c in curve:
+        x, y = px(c["timeout"]), py(c["total_lost"])
+        tip = (f"timeout {secs(c['timeout'])}: {c['total_lost']} tests lost"
+               f" ({c['newly_lost']} newly), "
+               f"{dur(c['cpu_saved'])} cpu saved")
+        parts.append(
+            f"<circle class=\"dot\" cx=\"{x:.1f}\" cy=\"{y:.1f}\" r=\"4\">"
+            f"<title>{esc(tip)}</title></circle>")
+        parts.append(f"<text x=\"{x:.1f}\" y=\"{pad_t + ph + 14}\" "
+                     f"text-anchor=\"middle\">{esc(secs(c['timeout']))}"
+                     f"</text>")
+
+    last = curve[-1]
+    parts.append(f"<text class=\"key\" x=\"{px(last['timeout']) + 8:.1f}\" "
+                 f"y=\"{py(last['total_lost']) + 4:.1f}\">"
+                 f"{last['total_lost']} lost</text>")
+    parts.append(f"<line class=\"axis\" x1=\"{pad_l}\" y1=\"{pad_t + ph}\" "
+                 f"x2=\"{pad_l + pw}\" y2=\"{pad_t + ph}\" />")
+    parts.append(f"<text x=\"{pad_l}\" y=\"{h - 8}\">timeout setting "
+                 f"(log scale)</text>")
+    parts.append(f"<text x=\"0\" y=\"11\">tests lost</text>")
+    return _svg("".join(parts), w, h,
+                "Tests lost against candidate timeout setting")
+
+
+def render_timing(summary: dict) -> str:
+    """The timing section: two charts and the numbers behind them."""
+    if not summary:
+        return ""
+    pcts = summary.get("percentiles") or {}
+    rows = [[k, dur(v)] for k, v in pcts.items() if v is not None]
+    rows.append(["max", dur(summary.get("max"))])
+    head = (f"<p>{summary['n_completed']} test(s) ran to completion, "
+            f"{summary['n_timeout']} timed out"
+            + (f", timeout {esc(secs(summary['timeout']))}"
+               if summary.get("timeout") else "") + ".  "
+            "Every test that ran is counted, including those that ended "
+            "in a compile error or an ICE: the analyzer can burn its "
+            "full budget before the failure, so those cost wall time "
+            "and are subject to the timeout like any other.</p>")
+    cost = ""
+    if summary.get("curve"):
+        cost = ("<h3>Cost of a shorter timeout</h3>"
+                + timeout_cost_chart(summary)
+                + table(["timeout", "newly lost", "total lost",
+                         "cpu saved"],
+                        [[secs(c["timeout"]), c["newly_lost"],
+                          c["total_lost"], dur(c["cpu_saved"])]
+                         for c in summary["curve"]], numeric=[1, 2, 3]))
+    return (head + timing_histogram(summary)
+            + table(["percentile", "wall"], rows)
+            + cost
+            + "<p class=\"muted\">Wall time, because that is what the "
+              "timeout is enforced on.  Run-to-run spread on wall is "
+              "6.3% median / 26% p95, so read the shape, not the exact "
+              "position of a bar.</p>")
+
+
+def render_score(report, manifest: dict, run_dir: str, castle=None,
+                 timing=None) -> str:
     tc = manifest.get("toolchain") or {}
     suite = manifest.get("suite") or {}
     body, entries = _score_body(report, manifest, run_dir, prefix="",
-                                castle=castle)
+                                castle=castle, timing=timing)
     title = f"gab score -- {suite.get('name')} / {tc.get('name')}"
     return document(title, toc(entries) + body)
 
 
 def _score_body(report, manifest: dict, run_dir: str, prefix: str,
-                castle=None):
+                castle=None, timing=None):
     """Body fragment plus (anchor, label) pairs for a table of contents."""
     tc = manifest.get("toolchain") or {}
     suite = manifest.get("suite") or {}
@@ -324,6 +582,9 @@ def _score_body(report, manifest: dict, run_dir: str, prefix: str,
          for name, cc in sorted(report.by_category.items(),
                                 key=lambda kv: category_key(kv[0]))],
         numeric=[1, 2, 3, 4, 5, 6]), "by-category")
+
+    if timing:
+        add("Timing", render_timing(timing), "timing", open_=False)
 
     return "\n".join(parts), entries
 

@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from typing import List, Optional
 
-from gab import __version__, diff, htmlout, model, scoring
+from gab import __version__, diff, htmlout, model, scoring, timing
 from gab.castle_score import castle_score
 from gab.config import (expand, load_config, suite_adapter,
                         suite_options, suite_root)
@@ -688,7 +688,9 @@ def _score_one(args, run_dir: Path) -> int:
     if args.format == "html":
         print(htmlout.render_score(report, manifest, str(run_dir),
                                    castle=_castle_grid_for(manifest,
-                                                           records, args)),
+                                                           records, args),
+                                   timing=timing.summarize(
+                                       records, manifest.get("timeout"))),
               end="")
         return 1 if report.overall.excluded else 0
 
