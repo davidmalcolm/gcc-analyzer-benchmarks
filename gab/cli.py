@@ -19,9 +19,9 @@ from gab.castle_score import castle_score
 from gab.config import (expand, load_config, suite_adapter,
                         suite_options, suite_root)
 from gab.term import make_palette
-from gab.runner import (DEFAULT_MEMORY_LIMIT_MB, DEFAULT_TIMEOUT,
-                        VariantRunner, is_group,
-                        load_group, load_run,
+from gab.runner import (DEFAULT_ANALYZER_ARGS, DEFAULT_MEMORY_LIMIT_MB,
+                        DEFAULT_TIMEOUT, VariantRunner, is_group,
+                        load_group, load_run, smoke_probe,
                         write_group_manifest)
 from gab.model import TestCase
 from gab.suite import get_suite, suite_names
@@ -117,19 +117,31 @@ def cmd_suites(args) -> int:
 
 def cmd_toolchains(args) -> int:
     cfg = load_config(args.config)
+    pal = make_palette(args.color)
+    n_broken = 0
 
     if args.json:
         out = {"config": cfg["__path__"], "toolchains": {}}
         for name, tc_cfg in (cfg.get("toolchains") or {}).items():
             try:
-                out["toolchains"][name] = Toolchain.from_config(
-                    name, tc_cfg).identity()
+                tc = Toolchain.from_config(name, tc_cfg)
+                entry = tc.identity()
             except (OSError, ValueError) as e:
                 out["toolchains"][name] = {"available": False,
                                            "error": str(e)}
+                continue
+            # The same probe `gab run` uses before its first test, so
+            # a toolchain that cannot analyse anything is visible here
+            # rather than as a run full of compile-errors.
+            failure = smoke_probe(tc, DEFAULT_ANALYZER_ARGS)
+            entry["smoke"] = ({"ok": True} if failure is None
+                              else {"ok": False, "failure": failure})
+            out["toolchains"][name] = entry
+            if failure:
+                n_broken += 1
         json.dump(out, sys.stdout, indent=2, sort_keys=True)
         print()
-        return 0
+        return 1 if n_broken else 0
 
     print(f"config: {cfg['__path__']}\n")
     for name, tc_cfg in (cfg.get("toolchains") or {}).items():
@@ -156,8 +168,22 @@ def cmd_toolchains(args) -> int:
             dbg = "with debuginfo" if cc1.get("has_debug_info") else "stripped"
             print(f"  {'':<12} cc1 {(cc1.get('sha256') or '?')[:12]} "
                   f"({dbg}) {cc1.get('path')}")
+        failure = smoke_probe(tc, DEFAULT_ANALYZER_ARGS)
+        if failure is None:
+            print(f"  {'':<12} smoke: ok")
+        else:
+            n_broken += 1
+            print(pal.alarm(f"  {'':<12} smoke: FAILED -- "
+                            f"{failure.get('summary')}"))
+            err = (failure.get("stderr") or "").strip().splitlines()
+            if err:
+                print(pal.dim(f"  {'':<12}   {err[0]}"))
         print()
-    return 0
+    if n_broken:
+        print(pal.alarm(f"!! {n_broken} toolchain(s) failed the smoke "
+                        f"probe; a run would abort before testing "
+                        f"anything"))
+    return 1 if n_broken else 0
 
 
 def resolve_suites(cfg: dict, requested: List[str]) -> List[str]:

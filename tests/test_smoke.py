@@ -238,3 +238,42 @@ class TestProbeInRun(SmokeTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestToolchainsProbe(SmokeTestCase):
+    """`gab toolchains` runs the same probe a run would, so a broken
+    toolchain is visible without starting one."""
+
+    def test_healthy_toolchain_smokes_ok(self):
+        code, out, _ = run_cli("--config", str(self.config), "toolchains")
+        self.assertEqual(code, 0)
+        self.assertIn("smoke: ok", out)
+
+    def test_broken_toolchain_fails_loudly(self):
+        cc = write_script(self.tmp, "tc-broken-loader.sh",
+                          "#!/bin/sh\necho '%s' >&2\nexit 1\n" % LOADER_ERROR)
+        cfg = self.broken_config(cc)
+        code, out, _ = run_cli("--config", str(cfg), "toolchains")
+        self.assertEqual(code, 1)
+        self.assertIn("smoke: FAILED", out)
+        self.assertIn("exited with status 1", out)
+        # The actual diagnostic is quoted, not buried in a log.
+        self.assertIn(LOADER_ERROR, out)
+        self.assertIn("would abort before testing anything", out)
+
+    def test_json_carries_the_smoke_result(self):
+        code, out, _ = run_cli("--config", str(self.config),
+                               "toolchains", "--json")
+        self.assertEqual(code, 0)
+        smoke = json.loads(out)["toolchains"]["stub"]["smoke"]
+        self.assertEqual(smoke, {"ok": True})
+
+    def test_json_broken_toolchain_reports_the_failure(self):
+        cc = write_script(self.tmp, "tc-broken-json.sh",
+                          "#!/bin/sh\nexit 3\n")
+        cfg = self.broken_config(cc)
+        code, out, _ = run_cli("--config", str(cfg), "toolchains", "--json")
+        self.assertEqual(code, 1)
+        smoke = json.loads(out)["toolchains"]["stub"]["smoke"]
+        self.assertFalse(smoke["ok"])
+        self.assertIn("exited with status 3", smoke["failure"]["summary"])
