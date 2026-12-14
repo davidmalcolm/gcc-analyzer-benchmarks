@@ -57,8 +57,15 @@
     },
     "sv-comp": {
       "path": "${HOME}/coding/benchmark-suites/sv-benchmarks"
+    },
+    "juliet": {
+      "path": "${HOME}/coding/benchmark-suites/2022-08-11-juliet-c-cplusplus-v1-3-1-with-extra-support"
+    },
+    "juliet-smoke": {
+      "path": "${HOME}/coding/benchmark-suites/2022-08-11-juliet-c-cplusplus-v1-3-1-with-extra-support",
+      "adapter": "juliet",
+      "sample_per_cwe": 8
     }
   },
-
   "runs_dir": "runs"
 }

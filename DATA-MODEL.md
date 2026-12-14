@@ -5,9 +5,9 @@
 Data model and terminology
 ==========================
 
-**Status: implemented for BenchProctor, CASTLE and ITC.**  Juliet,
-sv-benchmarks and FormAI are not written yet, but the model was
-designed against them -- see the per-suite notes.
+**Status: implemented for BenchProctor, CASTLE, ITC, SV-COMP and
+Juliet.**  FormAI is not written yet, but the model was designed
+against it -- see the per-suite notes.
 
 The purpose was to find a model that fits every suite we want to run
 *before* baking one in, because the run-directory format depends on it
@@ -215,7 +215,7 @@ How the suites compare
 | BenchProctor C | 1,140 | 1 | CSV: category, true/false, CWE | no | paired clean files | supported |
 | CASTLE-C250 | 250 | 1 | JSON: vulnerable, CWE, lines | yes, `anyOf` | paired clean files | supported |
 | ITC (SARD 104) | 100 | 2-3 | **SARIF**, `kind` fail/pass | yes, `eachOf` | 590 `pass` sites | supported, with FIXMEs |
-| Juliet 1.3 | 64,123 | 1-5 | XML: flaw lines + CWE | yes | `-DOMITBAD` variants | not started |
+| Juliet 1.3.1 | 64,099 | 1-5 | SARIF: flaw lines + CWE | yes | `-DOMITBAD` variants | supported |
 | sv-benchmarks | 52,256 | 1 | YAML: property + verdict | **no** | `expected_verdict: true` | not started |
 | FormAI v2 | ~112k | 1 | JSON from **ESBMC** | yes (one line) | `NON-VULNERABLE` label | WIP adapter |
 | Draper VDISC | 1.27M | n/a | HDF5 from **static analysis** | no | n/a | poor fit, see below |
@@ -269,6 +269,18 @@ except that building with `-DOMITBAD` removes the flawed code
 entirely, so *any* finding in such a variant is a false positive.  No
 function-level reasoning needed.  This is the standard way Juliet is
 used, and it falls straight out of the variant concept.
+
+What was implemented (2026-12) targets the **v1.3.1 "with extra
+support" re-release** (SARD, 2022-08-11) rather than the 2017 v1.3
+distribution these figures describe: 64,099 test cases (38,802 C,
+25,297 C++), one directory per case, ground truth aggregated in a
+top-level `sarifs.json` in the SARD SARIF shape.  The two releases
+agree to within the twelve v1.3 cases whose sources were missing from
+disk; v1.3.1 drops exactly those.  Two v1.3.1 facts supersede the
+above: a flaw may carry **several locations**, which are alternatives
+(source and sink of one flaw, not several defects — unlike ITC), and
+the support code (`io.c`, `std_thread.c`) is shipped per case and is
+never compiled.  See `gab/suites/juliet.py`.
 
 Two practical notes.  8,012 of the `.c` files are Windows-specific
 (`w32` in the name) and cannot compile on Linux -- the clearest case

@@ -18,6 +18,8 @@ config: /home/dmalcolm/coding/gcc-analyzer-benchmarks/config.json
                      /home/dmalcolm/coding/benchmark-suites/CASTLE-Benchmark
   itc                  100 cases    100 variants   1804 expectations (1214 fail, 590 pass)    9 categories  [fast]  v2022-03-29T11:22:37-04:00
                      /home/dmalcolm/coding/benchmark-suites/2016-09-12-itc-benchmarks-unzipped
+  juliet             64099 cases  102901 variants  77823 expectations (39021 fail, 38802 pass)  113 categories  [slow]  v2022-08-11T10:54:13-04:00
+                     /home/dmalcolm/coding/benchmark-suites/2022-08-11-juliet-c-cplusplus-v1-3-1-with-extra-support
   sard-89             1164 cases   1164 variants   1164 expectations (873 fail, 291 pass)    0 categories  [fast]  v2022-03-29T16:37:01-04:00
                      /home/dmalcolm/coding/benchmark-suites/2014-06-08-a-taxonomy-of-buffer-overflows-unzipped
   sv-comp            20625 cases  20625 variants  20653 expectations (10361 fail, 10292 pass)    5 categories  [slow]  vgit-033f2a20c93

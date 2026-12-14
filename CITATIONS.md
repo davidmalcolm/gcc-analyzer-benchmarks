@@ -169,17 +169,34 @@ The harness only runs part of the sv-benchmarks C suite;
 see `gab/suites/svcomp.py` for more information.
 
 
-Planned
--------
-
-Neither is wired up yet; see TODO.md.
-
-### Juliet
+### Juliet C/C++ Test Suite (v1.3.1)
 
 Public domain, developed by the NSA's Center for Assured Software.
-Over 81,000 synthetic programs (57,099 C/C++, 23,957 Java) across 181
-CWEs -- far larger than anything the harness currently runs, and the
-reason the run/score split exists.
+64,099 C/C++ test cases (38,802 C, 25,297 C++) across ~120 CWE
+families -- far larger than anything else the harness runs, and the
+reason the run/score split exists.  The C++ cases are enumerated but
+skipped until `-fanalyzer` gains C++ support; 5,906 C cases are
+Windows-only (`w32`) and skip with a reason.
+
+We run the "with extra support" re-release, which reshapes the
+distribution into one directory per test case, each with its sources,
+its own Makefile, and SARD ground truth; the whole suite is aggregated
+in a top-level `sarifs.json`.  Every case is "mixed" (good and bad
+flows in the same sources) and every result is a flaw, so the
+false-positive measure comes from building each case twice:
+`-DOMITGOOD` keeps the flawed flow (scored for recall against the
+manifest's flaw lines), `-DOMITBAD` keeps the fixed code (any finding
+is a false positive).  See `gab/suites/juliet.py`.
+
+Download from https://samate.nist.gov/SARD/downloads/test-suites/2022-08-11-juliet-c-cplusplus-v1-3-1-with-extra-support.zip
+
+sha256sum: 331b288f17ea95076d76e7bcc1d0e307f9e78241b16e744340213c8e2986919a
+
+Point the config at a directory containing an unzipped copy e.g. via:
+```shell
+unzip 2022-08-11-juliet-c-cplusplus-v1-3-1-with-extra-support.zip \
+  -d 2022-08-11-juliet-c-cplusplus-v1-3-1-with-extra-support
+```
 
 ```bibtex
 @article{boland2012juliet,
@@ -199,15 +216,14 @@ titles it "The Juliet 1.1 C/C++ and Java Test Suite"; IEEE uses "Tim
 Boland" and omits the leading article.  Same paper.
 https://www.nist.gov/publications/juliet-11-cc-and-java-test-suite
 
-### SARD
+Juliet is hosted by SARD, the Software Assurance Reference Dataset
+maintained by NIST SAMATE (https://samate.nist.gov/SARD/), which also
+hosts ITC and SARD-89 above; cite the specific test-case set rather
+than SARD as a whole.
+Overview: https://csiac.dtic.mil/articles/sard-thousands-of-reference-programs-for-software-assurance/
 
-The Software Assurance Reference Dataset, maintained by NIST SAMATE,
-which hosts Juliet among many other test collections.
-https://samate.nist.gov/SARD/
-
-Cite the specific test-case set used rather than SARD as a whole.
-
-Overview here: https://csiac.dtic.mil/articles/sard-thousands-of-reference-programs-for-software-assurance/
+GCC analyzer improvements driven by Juliet are tracked in
+https://gcc.gnu.org/bugzilla/show_bug.cgi?id=129552
 
 
 The tools we check ourselves against

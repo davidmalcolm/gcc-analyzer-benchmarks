@@ -212,17 +212,18 @@ Open decisions
 Ongoing
 -------
 
-* Keep CITATIONS.md current as suites are added.  Juliet and SARD
-  already have entries there, under "Planned"; BenchProctor's entry
-  pins a release, which needs updating whenever we move to a new one.
+* Keep CITATIONS.md current as suites are added.  Juliet's entry now
+  pins the v1.3.1 release and its sha256, which needs updating whenever
+  we move to a new one; BenchProctor's entry likewise pins a release.
 
-* Extend the test suite as features land.  132 tests exist (`./run-tests`),
+* Extend the test suite as features land.  329 tests exist (`./run-tests`),
   covering every command in every output format, every matching rule, and
   the compiler-failure paths.  They need neither a GCC nor a benchmark
   checkout: `tests/fixtures.py` generates a synthetic suite and a stub
-  compiler that fakes ICEs, hangs and truncated SARIF on demand.  Not yet
-  covered: the suite adapters against real BenchProctor/CASTLE layouts,
-  and `Runner` parallelism under load.
+  compiler that fakes ICEs, hangs and truncated SARIF on demand, and
+  `tests/test_juliet.py` checks the Juliet adapter's enumeration against
+  a synthetic mini-checkout.  Not yet covered: the suite adapters against
+  real BenchProctor/CASTLE layouts, and `Runner` parallelism under load.
 
 
 Near-term
@@ -333,13 +334,26 @@ Near-term
 Medium-term
 -----------
 
-* **Juliet and SARD adapters.**  These are the reason the architecture is
-  shaped the way it is, and both are far larger than anything run so far.
-  Expect to need: suite download + caching (README asks for this), a
-  less file-per-test-heavy run directory layout (tens of thousands of
-  small files), and real attention to wall-clock.  Juliet also has
-  multi-file test cases and `omitgood`/`omitbad` build variants, which
-  the current single-file `TestCase` model does not express.
+* **Juliet follow-ups.**  The v1.3.1 adapter (2026-12-14) emits two
+  variants per case (`omitgood` for recall, `omitbad` for precision),
+  skips w32 and C++ cases with reasons, and offers a stratified
+  `sample_per_cwe` smoke subset (config entry `juliet-smoke`).
+  Remaining:
+
+  - Full run on the compile-farm box (64 cores; ~109k commands,
+    ~5 CPU-h, minutes at -j64).  The laptop smoke run
+    (1,248 commands) took 12s wall at -j8.
+  - **Decide `out_of_scope_categories()`.**  The smoke run shows many
+    zero-recall categories that are code-quality or insecure-practice
+    CWEs no analyzer check targets (Unused Variable, Dead Code, Use of
+    Incorrect Operator, crypto, ...).  Listing them stops their FNs
+    drowning the signal, as BenchProctor's injection/crypto categories
+    already do.
+  - C++ variants when `-fanalyzer` gains C++ support (25,297 cases;
+    needs `-std=c++14` for the dynamic-exception-spec cases -- see
+    the notes in gcc-analyzer-integration-tests).
+  - Enumeration takes ~10s (~800 MiB transiently); the adapter-caching
+    TODO below applies here too.
 
 * Other suites: the CASTLE paper has a handy catalog of suites (might
   be in the repo also)
