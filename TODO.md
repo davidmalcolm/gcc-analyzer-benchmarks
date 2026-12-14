@@ -320,16 +320,6 @@ Near-term
 
 * `failures` command should show `compile-error` results
 
-* We should smoketest invoking the toolchain with a trivial .c file
-  before running a testsuite.  Currently if I forget to set
-  `LD_LIBRARY_PATH` in my test configuration, I get things like:
-  ```
-  $ less runs/20261124-001621-control-all/castle-c250/logs/CASTLE-125-2.txt
-  /home/dmalcolm/gcc-build/test/control/aarch64-unknown-linux-gnu/install/libexec/gcc/aarch64-unknown-linux-gnu/17.0.0/cc1: error while loading shared libraries: libisl.so.15: cannot open shared object file: No such file or directory
-  ```
-  hidden in the logs and the whole run is `compile-error`.  We should fail
-  early and loudly for such misconfigurations.
-
 
 Medium-term
 -----------

@@ -77,6 +77,123 @@ _OOM_MARKERS = (
 )
 
 
+# -- the smoke-test probe -------------------------------------------------
+
+#: What the pre-run probe compiles: the smallest meaningful TU.  It must
+#: go through the same code path as a real test -- driver, cc1, SARIF
+#: emission -- so that anything a real test would trip, the probe trips
+#: first.
+SMOKE_PROBE_SOURCE = "int main(void) { return 0; }\n"
+
+#: The probe gets its own timeout, much tighter than a test's: it must
+#: be near-instant on a healthy toolchain, and a probe that eats the
+#: full per-test budget before aborting is not "fail early".
+SMOKE_TIMEOUT = 60.0
+
+#: One-line hints for the probe's failure modes, most likely first.
+#: An uninstalled GCC is the classic: the driver runs, but cc1 cannot
+#: find libisl/libmpc/libmpfr because LD_LIBRARY_PATH was not carried
+#: into the toolchain's config.
+_SMOKE_HINTS = (
+    ('for an uninstalled build: LD_LIBRARY_PATH not set (or wrong), so '
+     'the driver cannot load cc1\'s shared libraries -- add "env": '
+     '{"LD_LIBRARY_PATH": ...} to this toolchain in the config'),
+    "a broken build_dir / -B path: the driver is present, but cc1 or "
+    "the support executables are not where it looks",
+    "the configured cc is not the compiler you meant, or is itself broken",
+    "a compiler too old to support -fdiagnostics-add-output=sarif",
+)
+
+
+def smoke_probe(toolchain, analyzer_args=(), extra_args=(),
+                memory_limit_mb=None, timeout=SMOKE_TIMEOUT):
+    """Compile a trivial TU exactly the way the runner compiles a test.
+
+    Returns None if the toolchain is healthy, or a dict describing the
+    failure if it is not.  A misconfigured toolchain -- a missing
+    LD_LIBRARY_PATH, a broken -B path, a cc that cannot emit SARIF --
+    would otherwise produce a whole run of compile-error results with
+    the real diagnostic buried in one per-test log; this probe makes it
+    abort loudly before any test runs.
+
+    The probe runs in its own temporary directory, so it writes nothing
+    into the run directory and its resource usage is never recorded.
+    """
+    with tempfile.TemporaryDirectory(prefix="gab-smoke-") as tmpdir:
+        tmp = Path(tmpdir)
+        src = tmp / "smoke-probe.c"
+        src.write_text(SMOKE_PROBE_SOURCE, encoding="utf-8")
+        sarif_path = tmp / "smoke-probe.sarif"
+        log_path = tmp / "smoke-probe.txt"
+        # The same invocation shape as VariantRunner._run_command, so
+        # that whatever a real test would trip, the probe trips too.
+        argv = [
+            *toolchain.argv, *analyzer_args,
+            f"-fdiagnostics-add-output=sarif:file={sarif_path}",
+            *extra_args, "-S", "-o", os.devnull, str(src),
+        ]
+        try:
+            code, sig, timed_out, *_ = _spawn_and_wait(
+                argv, toolchain.env(), log_path, timeout, memory_limit_mb)
+        except OSError as e:
+            return {"argv": argv,
+                    "summary": f"could not execute the compiler: {e}",
+                    "stderr": ""}
+        try:
+            stderr = log_path.read_text(encoding="utf-8",
+                                        errors="replace")
+        except OSError:
+            stderr = ""
+
+        def fail(summary):
+            return {"argv": argv, "summary": summary, "stderr": stderr}
+
+        if timed_out:
+            return fail(f"timed out after {timeout:g} seconds")
+        if sig is not None:
+            return fail(f"killed by signal {sig}")
+        if code not in (0, None):
+            return fail(f"exited with status {code}")
+        if not sarif_path.is_file():
+            return fail("compiled, but produced no SARIF output")
+        try:
+            sarif.parse_findings(sarif_path)
+        except ValueError as e:
+            return fail(f"compiled, but its SARIF output is invalid: {e}")
+    return None
+
+
+def _abort_smoke_failure(toolchain, failure: dict) -> None:
+    """Abort the run, loudly, for a toolchain the probe rejected.
+
+    Follows the `spawn-error`/`_die` conventions: say what went wrong
+    on stderr, name the command to reproduce it with, and exit nonzero
+    without having run any test.
+    """
+    bar = "=" * 68
+    w = sys.stderr
+    print("\n" + bar, file=w)
+    print("  TOOLCHAIN MISCONFIGURED -- no tests were run", file=w)
+    print(bar, file=w)
+    print(f"\n  Before running a suite, gab compiles a trivial .c file "
+          f"with the\n  toolchain, so that a broken setup fails here "
+          f"rather than as a run\n  full of compile-error results.  "
+          f"The probe of toolchain "
+          f"{toolchain.name!r} failed:\n", file=w)
+    print(f"    command: {shlex.join(failure['argv'])}", file=w)
+    print(f"    probe result: {failure['summary']}", file=w)
+    if failure["stderr"].strip():
+        print("\n    stderr from the probe:", file=w)
+        for line in failure["stderr"].strip().splitlines():
+            print(f"      {line}", file=w)
+    print("\n  Likely causes:", file=w)
+    for hint in _SMOKE_HINTS:
+        print(f"    - {hint}", file=w)
+    print("\n  Aborting before any test runs; nothing was written.\n",
+          file=w)
+    raise SystemExit(2)
+
+
 def _hit_memory_limit(log_text: str, sig, code, limit_mb=None,
                       maxrss_kb: int = 0) -> bool:
     """Did this process die for want of memory rather than from a bug?
@@ -586,6 +703,15 @@ class VariantRunner:
 
     def run(self, cases, progress=None) -> List[VariantResult]:
         """Run every selected variant of every test case."""
+        # Fail early and loudly on a misconfigured toolchain, before a
+        # broken invocation shape can turn the whole run into
+        # compile-error results with the real diagnostic hidden in a
+        # per-test log.
+        failure = smoke_probe(self.toolchain, self.analyzer_args,
+                              self.extra_args, self.memory_limit_mb)
+        if failure is not None:
+            _abort_smoke_failure(self.toolchain, failure)
+
         self.sarif_dir.mkdir(parents=True, exist_ok=True)
         self.log_dir.mkdir(parents=True, exist_ok=True)
         env = self.toolchain.env()
