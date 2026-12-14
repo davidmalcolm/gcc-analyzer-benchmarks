@@ -1063,15 +1063,17 @@ def render_castle_grid(rows, cwe_names=None, out_of_scope=()) -> str:
                 f"{c.points}/{c.max_points}</span>")
         body.append((cells, is_oos))
 
+    num_cls = ' class="num"'
+    oos_cls = ' class="oos"'
     rendered = []
     for cells, is_oos in body:
         tds = "".join(
-            f"<td{' class=\"num\"' if i else ''}>{c}</td>"
+            f"<td{num_cls if i else ''}>{c}</td>"
             for i, c in enumerate(cells))
-        rendered.append(f"<tr{' class=\"oos\"' if is_oos else ''}>"
+        rendered.append(f"<tr{oos_cls if is_oos else ''}>"
                         f"{tds}</tr>")
     header = "".join(
-        f"<th{' class=\"num\"' if i else ''}>{esc(h)}</th>"
+        f"<th{num_cls if i else ''}>{esc(h)}</th>"
         for i, h in enumerate(head))
     grid_html = (f"<table><thead><tr>{header}</tr></thead>"
                  f"<tbody>{''.join(rendered)}</tbody></table>")
@@ -1172,13 +1174,15 @@ def render_castle_diff_grid(rows_before, rows_after, cwe_names=None,
         label = _cwe_label(cwe, (ra or rb).bonus, cwe_names, is_oos)
         classes = " ".join(x for x in ("oos" if is_oos else "",
                                        "" if row_changed else "quiet") if x)
+        cls_attr = f' class="{classes}"' if classes else ''
         rendered.append(
-            f"<tr{f' class=\"{classes}\"' if classes else ''}>"
+            f"<tr{cls_attr}>"
             f"<td>{label}</td><td class=\"num\">{score_cell}</td>"
             + "".join(tds) + "</tr>")
 
+    num_cls = ' class="num"'
     header = "".join(
-        f"<th{' class=\"num\"' if i else ''}>{esc(h)}</th>"
+        f"<th{num_cls if i else ''}>{esc(h)}</th>"
         for i, h in enumerate(["CWE", "score"]
                               + [str(i + 1) for i in range(width)]))
     tb = sum(r.points for r in rows_before or ())
