@@ -21,7 +21,13 @@ from datetime import datetime
 from typing import Iterable, List, Optional, Sequence
 
 from gab import cwe as cwedb
+from gab import trend
 from gab.scoring import category_key
+
+#: Indentation for a metric subrow.  A literal U+00A0 rather than
+#: the &nbsp; entity: gab's HTML is well-formed XML, and &nbsp; is
+#: not one of XML's predefined entities.
+NBSP = "\u00a0"
 
 STYLE = """
 :root { color-scheme: light dark; }
@@ -651,6 +657,113 @@ def _disputes_html(disputes: dict) -> str:
             f"content moved under {len(stale)} dispute(s): {names}",
         ]))
     return "".join(out)
+
+
+def render_trend(data: dict) -> str:
+    """The `gab trend` page: one column per run, movement between
+    adjacent runs, per suite and per category.
+
+    Values wear the text ink; the *change from the previous column*
+    is a separate coloured mark (the design system's .good/.bad
+    status classes) that always carries its sign, so colour is never
+    the only channel and the page reads correctly in greyscale.
+    """
+    cols = data["columns"]
+    labels = [esc(c["label"]) for c in cols]
+    parts, entries = [], []
+
+    parts.append(meta_table(
+        [("points", len(cols))] +
+        [(c["label"], c["description"] or c["dir"]) for c in cols]))
+    parts.append(
+        "<p class=\"muted\">Green marks a change for the better "
+        "against the previous column, red for the worse; every delta "
+        "carries its sign, so the page reads in greyscale.  "
+        "Percentages are scored under the matcher recorded in each "
+        "run; counts move only when the compiler did.</p>")
+
+    for name, s in data["suites"].items():
+        inner = []
+        if s["hash_mismatch"]:
+            inner.append(caveats([
+                "suite content differs between these runs "
+                "(hashes " + ", ".join((h or "?")[:8]
+                                       for h in s["hashes"])
+                + "); the movement below mixes suite and compiler "
+                "change", ], heading="Incomparable content"))
+        for m in ("missing",):
+            for entry in s.get(m) or []:
+                inner.append(caveats([f"missing suite: {esc(entry)}"]))
+
+        header = ["category"] + labels
+        rows = []
+
+        def metric_rows(rows, label, metric, series):
+            cells = [label]
+            for i, v in enumerate(series):
+                val = "—" if v is None else (
+                    f"{100*v:.1f}%" if metric in ("recall", "precision",
+                                                  "accuracy") else str(v))
+                delta = ""
+                if i > 0 and v is not None and series[i-1] is not None:
+                    d = v - series[i-1]
+                    if d:
+                        good = (d > 0) == trend.METRIC_GOOD_WHEN_UP[metric]
+                        cls = "good" if good else "bad"
+                        if metric in ("recall", "precision", "accuracy"):
+                            txt = f"{100*d:+.1f}pp"
+                        else:
+                            txt = f"{d:+d}"
+                        delta = (f"<br /><span class=\"{cls}\">"
+                                 f"{esc(txt)}</span>")
+                cells.append(val + delta)
+            rows.append(cells)
+
+        def metric_row(label, metric, series):
+            metric_rows(rows, label, metric, series)
+
+        rows = [header]
+        rows.append([f"<strong>Overall</strong>"] + [""] * len(labels))
+        for m in trend.METRICS:
+            metric_row(m, m, s["overall"][m])
+        inner.append(table(header, rows[1:]))
+
+        # Each category is its own collapsed block: the suite section
+        # stays a compact overview, and the drill-down is one click.
+        # (The pages are script-free by design, so details/summary is
+        # the expand/collapse mechanism.)
+        movers = {cat: c for cat, c in s["categories"].items()
+                  if trend.moved(c)}
+        static = len(s["categories"]) - len(movers)
+        if len(s["categories"]) == 1:
+            # A single category is the suite: the Overall block above
+            # already says everything the category block would.
+            only = esc(next(iter(s["categories"])))
+            inner.append(f"<p class=\"muted\">one category, '{only}'; "
+                         "the Overall block above is the whole "
+                         "suite</p>")
+        else:
+            for cat, c in sorted(movers.items(),
+                                 key=lambda kv: (-kv[1]["sites"],
+                                                 kv[0])):
+                crows = []
+                for m in trend.METRICS:
+                    metric_rows(crows, NBSP + m, m, c["rows"][m])
+                inner.append(
+                    "<details class=\"sect\">"
+                    f"<summary>{esc(cat)} "
+                    f"({c['sites']} flaw sites)</summary>"
+                    f"<div class=\"inner\">{table(header, crows)}"
+                    "</div></details>")
+            if static:
+                inner.append(f"<p class=\"muted\">({static} categories "
+                             "never moved; omitted)</p>")
+
+        anchor = slug(f"trend-{name}")
+        parts.append(section(name, "".join(inner), anchor))
+        entries.append((anchor, name))
+
+    return document("gab trend", toc(entries) + "\n".join(parts))
 
 
 def render_score_group(reports, group_manifest: dict, root: str) -> str:

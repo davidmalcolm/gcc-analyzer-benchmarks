@@ -1,0 +1,185 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 David Malcolm
+# SPDX-FileContributor: Claude Code (Anthropic), AI assistant
+"""The trend view: one column per run, movement between adjacent runs."""
+
+import json
+import shutil
+import stat
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from gab import trend
+from tests.fixtures import (STUB_COMPILER, make_config,
+                            make_synthetic_suite, write_stub_compiler)
+from tests.test_cli import CLITestCase, run_cli
+
+
+def write_augmented_stub(directory: Path) -> Path:
+    """A stub that additionally detects miss-silent.c.
+
+    Same suite, different compiler: run 1 misses the flaw, run 2
+    finds it, so the series shows movement without any content change.
+    """
+    old = 'text = open(source).read() if source else ""'
+    new = (old + "\n"
+           "if source and os.path.basename(source) == \"miss-silent.c\":\n"
+           "    text += \" /* GAB_EMIT_FINDING:"
+           "-Wanalyzer-null-dereference:476:5:5 */\"\n")
+    assert old in STUB_COMPILER
+    path = Path(directory) / "stubgcc2"
+    path.write_text(STUB_COMPILER.replace(old, new), encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP)
+    return path
+
+
+class TrendTestCase(CLITestCase):
+    """Two runs of the same suite under two stubs, plus a
+    content-differing third run for the incomparability caveat."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.suite2_root = make_synthetic_suite(cls.tmp / "suite2")
+        cls.compiler2 = write_augmented_stub(cls.tmp)
+
+        for name in ("cfg1", "cfg2", "cfg3"):
+            (cls.tmp / name).mkdir(exist_ok=True)
+        cls.config = make_config(cls.tmp / "cfg1", cls.suite_root,
+                                 cls.compiler)
+        cls.config2 = make_config(cls.tmp / "cfg2", cls.suite_root,
+                                  cls.compiler2)
+
+        cls.run1 = cls.tmp / "trend-run1"
+        cls.run2 = cls.tmp / "trend-run2"
+        cls.run3 = cls.tmp / "trend-run3"
+        for cfg, out in ((cls.config, cls.run1), (cls.config2, cls.run2)):
+            run_cli("--config", str(cfg), "run", "-t", "stub",
+                    "-s", "synthetic", "-o", str(out), "--force", "-q")
+
+        # A copied suite with one byte of extra content: same tests,
+        # different content hash, for the incomparability caveat.
+        (cls.suite2_root / "src" / "miss-silent.c").write_text(
+            (cls.suite2_root / "src" / "miss-silent.c").read_text()
+            + "/* content drift */\n")
+        cls.config3 = make_config(cls.tmp / "cfg3", cls.suite2_root,
+                                  cls.compiler)
+        run_cli("--config", str(cls.config3), "run", "-t", "stub",
+                "-s", "synthetic", "-o", str(cls.run3), "--force", "-q")
+
+    def trend(self, *args, config=None):
+        return run_cli("--config", str(config or self.config),
+                       "trend", *args)
+
+    def test_text_shows_signed_deltas(self):
+        code, out, err = self.trend(str(self.run1), str(self.run2))
+        self.assertEqual(code, 0, err)
+        # The null category moved: miss-silent FN -> TP.
+        self.assertIn("|  TP | 0 | 1 (+1) |", out)
+        self.assertIn("|  FN | 1 | 0 (-1) |", out)
+        # Overall TP moves the same way (hit-exact, hit-via-path and
+        # hit-off-by-one are TPs in both runs; miss-silent joins them).
+        self.assertIn("TP | 3 | 4 (+1)", out)
+        # The first column carries no delta.
+        first_tp = [l for l in out.splitlines()
+                    if l.startswith("|  TP")][0]
+        self.assertRegex(first_tp, r"\|  TP \| \d+ \| \d+ \(\+\d+\) \|")
+
+    def test_text_notes_consistent_content(self):
+        code, out, _ = self.trend(str(self.run1), str(self.run2))
+        self.assertIn("content", out)
+        self.assertIn("(consistent)", out)
+
+    def test_text_warns_on_content_drift(self):
+        code, out, _ = self.trend(str(self.run1), str(self.run3))
+        self.assertEqual(code, 0)
+        self.assertIn("!! content differs between runs", out)
+
+    def test_static_categories_are_omitted(self):
+        code, out, _ = self.trend(str(self.run1), str(self.run2))
+        # The leak category never moves between these two runs.
+        self.assertNotIn("leak |", out)
+
+    def test_html_is_wellformed_and_colored(self):
+        code, out, err = self.trend("--format", "html",
+                                    str(self.run1), str(self.run2))
+        self.assertEqual(code, 0, err)
+        self.assert_valid_html(out)
+        # Deltas are colored marks that always carry their sign.
+        self.assertIn('<span class="good">+1</span>', out)
+        self.assertNotIn('<span class="good">1</span>', out)
+
+    def test_json_shape(self):
+        code, out, _ = self.trend("--json", str(self.run1),
+                                  str(self.run2))
+        data = json.loads(out)
+        self.assertEqual(len(data["columns"]), 2)
+        self.assertIn("synthetic", data["suites"])
+        s = data["suites"]["synthetic"]
+        self.assertFalse(s["hash_mismatch"])
+        self.assertEqual(s["overall"]["TP"], [3, 4])
+        self.assertIn("null", s["categories"])
+
+    def test_disjoint_suites_is_an_error(self):
+        # A config whose suite key relabels the same adapter, so the
+        # run's suite name differs from the first run's.
+        cfg = json.loads(Path(self.config).read_text())
+        cfg["suites"] = {"other": {"path": cfg["suites"]["synthetic"]
+                                             ["path"],
+                                   "adapter": "synthetic"}}
+        p = self.tmp / "cfg-other.json"
+        p.write_text(json.dumps(cfg))
+        out_other = self.tmp / "trend-other"
+        run_cli("--config", str(p), "run", "-t", "stub", "-s", "other",
+                "-o", str(out_other), "--force", "-q")
+        code, out, err = self.trend(str(self.run1), str(out_other))
+        self.assertNotEqual(code, 0)
+        self.assertIn("no suite appears in every run", err)
+
+
+class TestRenderers(unittest.TestCase):
+    """Direct renderer tests for shapes the fixtures cannot produce."""
+
+    def _data(self, n_categories=2):
+        def cat(name, sites, tp):
+            return {"sites": sites,
+                    "rows": {m: [tp, tp + 1] if m == "TP" else
+                             [sites - tp, sites - tp - 1] if m == "FN"
+                             else [0, 0] if m == "FP" else
+                             [tp / sites, (tp + 1) / sites] if
+                             m == "recall" else
+                             [None if tp == 0 else 1.0, 1.0] if
+                             m == "precision" else
+                             [0.5, 0.5]
+                             for m in trend.METRICS}}
+        return {
+            "columns": [{"label": "one", "description": "",
+                         "dir": "/a"},
+                        {"label": "two", "description": "",
+                         "dir": "/b"}],
+            "suites": {"s": {"hashes": ["h", "h"],
+                             "hash_mismatch": False,
+                             "missing": [],
+                             "overall": cat("all", 10, 4)["rows"],
+                             "categories": {
+                                 "c%d" % i: cat("c", 5, i)
+                                 for i in range(n_categories)}}},
+        }
+
+    def test_single_category_collapses_to_overall(self):
+        out = trend.render_text(self._data(n_categories=1))
+        self.assertIn("one category", out)
+        self.assertNotIn("**c0**", out)
+
+    def test_single_category_note_in_html(self):
+        from gab import htmlout
+        out = htmlout.render_trend(self._data(n_categories=1))
+        self.assertIn("one category", out)
+        self.assertNotIn("<strong>c0", out)
+        self.assert_valid_html(out) if hasattr(self, "assert_valid_html") \
+            else None
+
+
+if __name__ == "__main__":
+    unittest.main()

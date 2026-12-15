@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from typing import List, Optional
 
-from gab import __version__, diff, disputes, htmlout, model, scoring, timing
+from gab import __version__, diff, disputes, htmlout, model, scoring, timing, trend
 from gab.castle_score import castle_score
 from gab.config import (expand, load_config, suite_adapter,
                         suite_options, suite_root)
@@ -184,6 +184,35 @@ def cmd_toolchains(args) -> int:
                         f"probe; a run would abort before testing "
                         f"anything"))
     return 1 if n_broken else 0
+
+
+def cmd_trend(args) -> int:
+    """One column per run: scores with movement between runs.
+
+    Scoring happens here, on each run's recorded findings -- nothing
+    is written into the run directories; they are already *executed*,
+    and this command is a read-only view over them.  The caveats of
+    `gab score` apply per column, plus one of the trend's own: the
+    deltas are only meaningful when the suite content is identical,
+    which each suite's block states (and warns about).
+    """
+    try:
+        data = trend.collect([Path(expand(d)) for d in args.run_dirs],
+                             args.match)
+    except (trend.TrendError, KeyError) as e:
+        _die(str(e))
+    except FileNotFoundError as e:
+        _die(str(e))
+
+    if args.json:
+        json.dump(data, sys.stdout, indent=2, sort_keys=True)
+        print()
+        return 0
+    if args.format == "html":
+        print(htmlout.render_trend(data), end="")
+        return 0
+    print(trend.render_text(data), end="")
+    return 0
 
 
 def resolve_suites(cfg: dict, requested: List[str]) -> List[str]:
@@ -1464,6 +1493,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("toolchains", parents=[common], help="list configured compilers")
     s.set_defaults(func=cmd_toolchains)
+
+    s = sub.add_parser("trend", parents=[common],
+                       help="compare scores across a series of runs")
+    s.add_argument("run_dirs", nargs="+", metavar="RUNDIR",
+                   help="run directories, oldest first; each becomes "
+                        "one column (a group run contributes one "
+                        "entry per suite)")
+    s.add_argument("-m", "--match", default=scoring.DEFAULT_MATCHER,
+                   choices=sorted(scoring.MATCHERS),
+                   help=f"what counts as a detection "
+                        f"(default: {scoring.DEFAULT_MATCHER})")
+    s.set_defaults(func=cmd_trend)
 
     s = sub.add_parser("run", parents=[common], help="run a suite under a compiler")
     s.add_argument("-t", "--toolchain", required=True)
