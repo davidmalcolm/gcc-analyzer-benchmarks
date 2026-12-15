@@ -14,17 +14,86 @@ at two different times: `xgcc --version` is byte-identical for both.  So
 `identity()` also hashes the cc1 binary actually used, and records the
 git revision of the source tree.  Two runs whose `identity` differs are
 genuinely different compilers; two whose identity matches are not.
+
+A toolchain also knows how to get machine-readable diagnostics out of
+its compiler ("output mode", below): the plumbing for that changed
+repeatedly across GCC releases, and gab has to span them all.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import subprocess
+import tempfile
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
+
+# -- diagnostics output modes --------------------------------------------
+
+#: How gab obtains machine-readable diagnostics from a compiler, and
+#: where that output arrives.  GCC's plumbing changed repeatedly:
+#:
+#:   sarif-file    GCC 15+: `-fdiagnostics-add-output=sarif:file=PATH`
+#:                 writes a SARIF file *in addition to* the plain-text
+#:                 diagnostics on stderr.  (GCC 16 changed how a
+#:                 relative `file=` path is resolved -- PR
+#:                 diagnostics/110522 -- but it still resolves against
+#:                 the compiler's working directory, which is gab's:
+#:                 verified end to end with gcc 16.2.1, including a
+#:                 relative --out.)
+#:
+#:   sarif-stderr  GCC 13-14: `-fdiagnostics-format=sarif-stderr` exists
+#:                 but `-fdiagnostics-add-output` does not, and setting
+#:                 the format *replaces* the text output: the SARIF
+#:                 document itself arrives on stderr.  (Note the
+#:                 spelling: the argument is "sarif-stderr", not
+#:                 "sarif"; verified against GCC 13.2.0, which lists
+#:                 its valid arguments as json json-file json-stderr
+#:                 sarif-file sarif-stderr text.)
+#:
+#:   json-stderr   GCC 10-12: no SARIF at all.  `-fdiagnostics-format=json`
+#:                 emits GCC's older custom JSON array on stderr (an
+#:                 option removed in GCC 16).
+MODE_SARIF_FILE = "sarif-file"
+MODE_SARIF_STDERR = "sarif-stderr"
+MODE_JSON_STDERR = "json-stderr"
+
+#: Every mode `Toolchain.resolve_output_mode` can return, in probe
+#: order (newest plumbing first).
+OUTPUT_MODES = (MODE_SARIF_FILE, MODE_SARIF_STDERR, MODE_JSON_STDERR)
+
+_PROBE_SOURCE = "int gab_output_mode_probe(void) { return 0; }\n"
+
+
+def _json_at(path: Path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def _parse_json_text(text: str):
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        return None
+
+
+def _looks_like_sarif(doc) -> bool:
+    """Shape check, not mere acceptance: a probe that said "yes" for any
+    exit-zero compile would silently mislabel a compiler whose output
+    goes somewhere gab never looks."""
+    return isinstance(doc, dict) and isinstance(doc.get("runs"), list)
+
+
+def _looks_like_json_array(doc) -> bool:
+    return isinstance(doc, list)
 
 
 def _run(argv: List[str], env: Optional[dict] = None, timeout: int = 60) -> str:
@@ -248,11 +317,30 @@ class Toolchain:
 
     env_overrides: Dict[str, str] = field(default_factory=dict)
 
+    output_mode: Optional[str] = None
+    """Explicit diagnostics output mode, from the config's "output_mode"
+    key -- one of OUTPUT_MODES, for odd builds where the probe would
+    pick wrong (e.g. a distro backport).  None means: detect by probing,
+    and cache the answer.  An explicit setting is trusted rather than
+    verified."""
+
+    _detected_output_mode: Optional[str] = field(
+        default=None, init=False, repr=False, compare=False)
+    _output_mode_lock: Any = field(
+        default_factory=threading.Lock, init=False, repr=False, compare=False)
+
     @classmethod
     def from_config(cls, name: str, cfg: dict) -> "Toolchain":
         env_overrides = dict(cfg.get("env") or {})
         extra = list(cfg.get("extra_args") or [])
         src_dir = cfg.get("src_dir")
+        output_mode = cfg.get("output_mode")
+        if output_mode is not None and output_mode not in OUTPUT_MODES:
+            raise ValueError(
+                f"toolchain {name!r}: unknown output_mode "
+                f"{output_mode!r}; expected one of: "
+                + ", ".join(OUTPUT_MODES)
+            )
 
         if "build_dir" in cfg:
             build_dir = Path(os.path.expandvars(cfg["build_dir"])).expanduser()
@@ -281,6 +369,7 @@ class Toolchain:
             argv=argv + extra,
             src_dir=Path(os.path.expandvars(src_dir)).expanduser() if src_dir else None,
             env_overrides=env_overrides,
+            output_mode=output_mode,
         )
 
     def env(self) -> Dict[str, str]:
@@ -290,6 +379,76 @@ class Toolchain:
         e["LC_ALL"] = "C"
         e.pop("GCC_COLORS", None)
         return e
+
+    # -- diagnostics output mode -----------------------------------------
+
+    def resolve_output_mode(self) -> str:
+        """How to get machine-readable diagnostics out of this compiler.
+
+        An explicit config setting wins and is not probed; otherwise the
+        compiler is asked, newest plumbing first, and the answer is
+        cached on this Toolchain: the probe is a couple of trivial
+        compiles and must not run per test, or per command.
+
+        Raises ValueError when none of the three plumbings work -- i.e.
+        the compiler predates GCC 10, or is not a GCC at all.
+        """
+        if self.output_mode:
+            return self.output_mode
+        if self._detected_output_mode:
+            return self._detected_output_mode
+        # Several worker threads can arrive here at once during the
+        # first commands of a run; the lock makes the probe run once.
+        with self._output_mode_lock:
+            if self._detected_output_mode is None:
+                self._detected_output_mode = self._probe_output_mode()
+            return self._detected_output_mode
+
+    def _probe_output_mode(self) -> str:
+        """Ask the compiler which diagnostics plumbing it speaks.
+
+        Each candidate is *verified*, not merely accepted: the probe
+        compile must exit cleanly and the output must have the shape
+        gab will later parse, at the place gab will later look for it.
+        """
+        with tempfile.TemporaryDirectory(prefix="gab-mode-probe-") as td:
+            sarif_path = Path(td) / "probe.sarif"
+            ok, _ = self._probe_compile(
+                [f"-fdiagnostics-add-output=sarif:file={sarif_path}"])
+            if ok and _looks_like_sarif(_json_at(sarif_path)):
+                return MODE_SARIF_FILE
+        ok, stderr = self._probe_compile(["-fdiagnostics-format=sarif-stderr"])
+        if ok and _looks_like_sarif(_parse_json_text(stderr)):
+            return MODE_SARIF_STDERR
+        ok, stderr = self._probe_compile(["-fdiagnostics-format=json"])
+        if ok and _looks_like_json_array(_parse_json_text(stderr)):
+            return MODE_JSON_STDERR
+        raise ValueError(
+            f"toolchain {self.name!r} supports none of the diagnostics "
+            f"output modes gab knows: -fdiagnostics-add-output=sarif:file=..., "
+            f"-fdiagnostics-format=sarif-stderr, -fdiagnostics-format=json "
+            f"(set \"output_mode\" in its config entry if it needs help)"
+        )
+
+    def _probe_compile(self, flags: List[str]) -> Tuple[bool, str]:
+        """Compile a trivial translation unit with `flags`.
+
+        Returns (exited cleanly, stderr).  Deliberately independent of
+        the run machinery in gab.runner: a probe must not perturb a run
+        -- nothing in the run directory, no timeouts bookkeeping, no
+        memory cap.  A plain subprocess is enough for a TU this small.
+        """
+        with tempfile.TemporaryDirectory(prefix="gab-mode-probe-") as td:
+            src = Path(td) / "probe.c"
+            src.write_text(_PROBE_SOURCE, encoding="utf-8")
+            try:
+                p = subprocess.run(
+                    self.argv + list(flags) + ["-fsyntax-only", str(src)],
+                    capture_output=True, text=True, timeout=60,
+                    env=self.env())
+            except (OSError, subprocess.SubprocessError):
+                return False, ""
+            return p.returncode == 0, p.stderr or ""
 
     # -- identity --------------------------------------------------------
 
