@@ -194,7 +194,7 @@ def _fmt_delta(metric: str, prev, cur) -> str:
     return f" ({d:+d})"
 
 
-def render_text(data: dict) -> str:
+def render_text(data: dict, notes: Optional[dict] = None) -> str:
     """Markdown-ish tables with signed deltas in parentheses."""
     out = []
     labels = [c["label"] for c in data["columns"]]
@@ -244,4 +244,104 @@ def render_text(data: dict) -> str:
         if static:
             out.append(f"({static} categories never moved; omitted)")
             out.append("")
+        suite_notes = sorted(
+            ((i, cat, e) for (sname, cat, i), es in
+             (notes or {}).get("matched", {}).items()
+             if sname == name for e in es),
+            key=lambda t: t[0])
+        if suite_notes:
+            out.append("notes:")
+            for i, cat, e in suite_notes:
+                what = (f"{e['from']} -> {e['to']}"
+                        + (f", {cat}" if cat else ", overall"))
+                out.append(f"  - {what}: {e['note']}"
+                           + (f" [report: {e.get('report')}]"
+                              if e.get("report") else ""))
+            out.append("")
+    for w in (notes or {}).get("warnings", []):
+        out.append(f"!! {w}")
+    if (notes or {}).get("warnings"):
+        out.append("")
     return "\n".join(out) + "\n"
+
+
+# -- notes ----------------------------------------------------------------
+
+NOTE_KINDS = ("regression", "improvement", "artifact", "explained")
+
+
+def load_notes(path) -> list:
+    """Load and validate a notes file (scratch, annotate-only).
+
+    Each entry explains the movement between two adjacent columns:
+    a short "note" for the footnote, optionally an upstream "url",
+    and optionally a "report" file (resolved relative to the notes
+    file) whose full text is inlined into the HTML page as a
+    collapsible drill-down, keeping the page self-contained.
+
+    Keys are validated against the series at match time (see
+    match_notes); a file that cannot be read is an error, since a
+    missing annotations file is more likely a typo than an
+    intention.
+    """
+    import json
+    entries = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(entries, list):
+        raise TrendError("notes file must be a JSON list")
+    base = Path(path).resolve().parent
+    out = []
+    for i, e in enumerate(entries):
+        for field in ("suite", "from", "to", "note"):
+            if field not in e:
+                raise TrendError(
+                    f"notes entry {i} missing field {field!r}")
+        kind = e.get("kind", "explained")
+        if kind not in NOTE_KINDS:
+            raise TrendError(
+                f"notes entry {i}: unknown kind {kind!r}; "
+                f"known: {', '.join(NOTE_KINDS)}")
+        report = e.get("report")
+        entry = dict(e)
+        entry["kind"] = kind
+        entry["report_path"] = (base / report) if report else None
+        entry["report_text"] = None
+        if entry["report_path"] is not None:
+            try:
+                entry["report_text"] = \
+                    entry["report_path"].read_text(encoding="utf-8")
+            except OSError:
+                # The note still renders; the drill-down is what is
+                # lost.  Stale rather than fatal, like disputes.
+                entry["report_missing"] = True
+        out.append(entry)
+    return out
+
+
+def match_notes(data: dict, notes: list) -> dict:
+    """Attach notes to the series: {(suite, category, i): [entries]}
+    where i is the index of the "to" column, plus a list of warnings
+    for notes that matched nothing (stale keys, like disputes)."""
+    labels = [c["label"] for c in data["columns"]]
+    pairs = {(a, b): i for i, (a, b) in
+             enumerate(zip(labels, labels[1:]), start=1)}
+    by_suite = {name: s for name, s in data["suites"].items()}
+    out, warnings = {}, []
+    for e in notes:
+        pair = (e["from"], e["to"])
+        if pair not in pairs:
+            warnings.append(
+                f"note for {e['suite']}: columns {e['from']!r} -> "
+                f"{e['to']!r} are not an adjacent pair in this series")
+            continue
+        i = pairs[pair]
+        suite = by_suite.get(e["suite"])
+        if suite is None:
+            warnings.append(f"note names unknown suite {e['suite']!r}")
+            continue
+        cat = e.get("category")
+        if cat is not None and cat not in suite["categories"]:
+            warnings.append(
+                f"note names unknown category {cat!r} in {e['suite']}")
+            continue
+        out.setdefault((e["suite"], cat, i), []).append(e)
+    return {"matched": out, "warnings": warnings}

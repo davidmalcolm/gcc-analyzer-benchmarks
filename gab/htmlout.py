@@ -21,6 +21,7 @@ from datetime import datetime
 from typing import Iterable, List, Optional, Sequence
 
 from gab import cwe as cwedb
+from gab import markdown
 from gab import trend
 from gab.scoring import category_key
 
@@ -96,6 +97,8 @@ summary .count { font-weight: 400; color: #8889; }
 a.anchor { text-decoration: none; color: #8886; margin-left: 0.5rem;
     font-weight: 400; opacity: 0; }
 summary:hover a.anchor, h2:hover a.anchor { opacity: 1; }
+ul.notes { list-style: none; padding-left: 1.6em; margin: 0.4em 0; }
+ul.notes > li { margin: 0.45em 0; text-indent: -1.6em; }
 :target > summary { background: #e0b00033; }
 nav.toc { margin: 0.8rem 0 1.5rem; padding: 0.6rem 0.9rem;
     border: 1px solid #8884; border-radius: 4px; }
@@ -659,7 +662,36 @@ def _disputes_html(disputes: dict) -> str:
     return "".join(out)
 
 
-def render_trend(data: dict) -> str:
+def _url_label(url: str) -> str:
+    """A label for a note's upstream link.
+    The link is usually one specific page, so name it.
+    """
+    import re as _re
+    m = _re.search(r"gcc\.gnu\.org/gcc-(\d+)/changes\.html", url)
+    if m:
+        return f"GCC {m.group(1)} changes"
+    m = _re.search(r"bugzilla/show_bug\.cgi\?id=(\d+)", url)
+    if m:
+        return f"PR {m.group(1)}"
+    return "source"
+
+
+def _col_short(col: dict) -> str:
+    """A readable name for a column: 'GCC 11.5.0' rather than
+    'gcc11', with the snapshot date for trunk builds so the two
+    17.0.0 columns stay distinct."""
+    import re as _re
+    m = _re.search(r"\(GCC\) (\d+\.\d+\.\d+)(?: (\d{8}))?",
+                   col.get("description") or "")
+    if m:
+        out = "GCC " + m.group(1)
+        if m.group(2):
+            out += " " + m.group(2)
+        return out
+    return col.get("label") or "?"
+
+
+def render_trend(data: dict, notes: Optional[dict] = None) -> str:
     """The `gab trend` page: one column per run, movement between
     adjacent runs, per suite and per category.
 
@@ -682,6 +714,11 @@ def render_trend(data: dict) -> str:
         "Percentages are scored under the matcher recorded in each "
         "run; counts move only when the compiler did.</p>")
 
+    matched = (notes or {}).get("matched", {})
+    for w in (notes or {}).get("warnings", []):
+        parts.append(caveats([esc(w)],
+                              heading="Notes that matched nothing"))
+
     for name, s in data["suites"].items():
         inner = []
         if s["hash_mismatch"]:
@@ -695,10 +732,131 @@ def render_trend(data: dict) -> str:
             for entry in s.get(m) or []:
                 inner.append(caveats([f"missing suite: {esc(entry)}"]))
 
+        # Notes live with their table: suite-level notes under the
+        # Overall table, category notes inside their collapsed block
+        # (so the summary's [n] markers are an honest preview of what
+        # expanding reveals).  Numbers follow display order, so each
+        # block's notes are contiguous.
+        movers = {cat: c for cat, c in s["categories"].items()
+                  if trend.moved(c)}
+        display_cats = [None] + sorted(movers,
+                                       key=lambda cat: (-movers[cat]["sites"],
+                                                        cat))
+        if len(s["categories"]) == 1:
+            # The single category IS the suite: its notes fold into
+            # the Overall block, which is the only one rendered.
+            only_cat = next(iter(s["categories"]))
+            display_cats = [None]
+            notes_by_cat = {None: []}
+            for (sname, cat, i), es in matched.items():
+                if sname == name:
+                    notes_by_cat[None].extend(
+                        (i, e) for e in es
+                        if cat in (None, only_cat))
+        else:
+            notes_by_cat = {}
+            for (sname, cat, i), es in matched.items():
+                if sname == name:
+                    notes_by_cat.setdefault(cat, []).extend(
+                        (i, e) for e in es)
+        n_seq = 0
+        for cat in display_cats:
+            for i, e in sorted(notes_by_cat.get(cat, []),
+                               key=lambda t: t[0]):
+                n_seq += 1
+                e["n"] = n_seq
+
+        by_label = {c["label"]: c for c in data["columns"]}
+
+        def note_item(e, with_pair=True):
+            sname = slug(f"trend-{name}")
+            if with_pair:
+                pair = (f"{_col_short(by_label[e['from']])} → "
+                        f"{_col_short(by_label[e['to']])}")
+                lead = f"<strong>[{e['n']}] {pair}</strong> — "
+            else:
+                lead = f"<strong>[{e['n']}]</strong> — "
+            body = markdown.inline(esc(e["note"]))
+            if e.get("url"):
+                body += (f" <a href=\"{esc(e['url'])}\">"
+                         f"[{_url_label(e['url'])}]</a>")
+            rp = e.get("report")
+            if e.get("report_text") is not None and rp in report_anchors:
+                body += (f" <a href=\"#{report_anchors[rp]}\">"
+                         "[full report]</a>")
+            if e.get("report_missing"):
+                body += (" <span class=\"muted\">(report file "
+                         "missing)</span>")
+            return f"<li id=\"{sname}-note-{e['n']}\">{lead}{body}</li>"
+
+        def notes_list(cat, with_pair=True):
+            items = [note_item(e, with_pair)
+                     for i, e in sorted(notes_by_cat.get(cat, []),
+                                        key=lambda t: t[0])]
+            if not items:
+                return ""
+            return '<ul class="notes">' + "".join(items) + "</ul>"
+
+        # Distinct reports are inlined once and anchored; entries
+        # link to them rather than each embedding a copy.
+        report_anchors = {}
+        report_html = []
+        all_notes = [e for es in notes_by_cat.values() for i, e in es]
+        for e in all_notes:
+            rp = e.get("report")
+            if (not rp or rp in report_anchors
+                    or e.get("report_text") is None):
+                continue
+            anchor = f"{slug(f'trend-{name}')}-report-{len(report_anchors) + 1}"
+            report_anchors[rp] = anchor
+            from pathlib import PurePosixPath
+            base = esc(PurePosixPath(rp).name)
+            report_html.append(
+                f"<details class=\"sect\" id=\"{anchor}\">"
+                f"<summary>full report: {base}</summary>"
+                "<div class=\"inner\">"
+                + markdown.render(e["report_text"])
+                + "</div></details>")
+
         header = ["category"] + labels
         rows = []
 
-        def metric_rows(rows, label, metric, series):
+        def marker_html(nums):
+            """Superscript note markers, consecutive runs collapsed
+            to a range linking at the first: the notes list renders
+            each run adjacently, so one link lands the reader on the
+            whole bulleted group.  A cell's numbers are always one
+            run (numbering is display order); a summary's may be
+            several."""
+            sname = slug(f"trend-{name}")
+            runs = []
+            for n in sorted(nums):
+                if runs and n == runs[-1][1] + 1:
+                    runs[-1][1] = n
+                else:
+                    runs.append([n, n])
+            out = []
+            for a, b in runs:
+                label = f"[{a}]" if a == b else f"[{a}–{b}]"
+                out.append(f"<sup><a href=\"#{sname}-note-{a}\">"
+                           f"{label}</a></sup>")
+            return "".join(out)
+
+        def cell_markers(cat, i):
+            """Note markers for this (category, to-column), placed on
+            the change itself, so an expanded block points straight
+            at the explanation."""
+            nums = [e["n"] for i2, c2, e in
+                    ((i2, c2, e)
+                     for cat_l, lst in notes_by_cat.items()
+                     for i2, e in lst
+                     for c2 in [cat_l])
+                    if c2 == cat and i2 == i]
+            if not nums:
+                return ""
+            return "<br />" + marker_html(nums)
+
+        def metric_rows(rows, label, metric, series, cat=None):
             cells = [label]
             for i, v in enumerate(series):
                 val = "—" if v is None else (
@@ -716,24 +874,20 @@ def render_trend(data: dict) -> str:
                             txt = f"{d:+d}"
                         delta = (f"<br /><span class=\"{cls}\">"
                                  f"{esc(txt)}</span>")
+                # The TP cell carries the (category, column) note
+                # markers, right after the delta it explains.
+                if metric == "TP":
+                    delta += cell_markers(cat, i)
                 cells.append(val + delta)
             rows.append(cells)
-
-        def metric_row(label, metric, series):
-            metric_rows(rows, label, metric, series)
 
         rows = [header]
         rows.append([f"<strong>Overall</strong>"] + [""] * len(labels))
         for m in trend.METRICS:
-            metric_row(m, m, s["overall"][m])
+            metric_rows(rows, m, m, s["overall"][m], cat=None)
         inner.append(table(header, rows[1:]))
+        inner.append(notes_list(None))
 
-        # Each category is its own collapsed block: the suite section
-        # stays a compact overview, and the drill-down is one click.
-        # (The pages are script-free by design, so details/summary is
-        # the expand/collapse mechanism.)
-        movers = {cat: c for cat, c in s["categories"].items()
-                  if trend.moved(c)}
         static = len(s["categories"]) - len(movers)
         if len(s["categories"]) == 1:
             # A single category is the suite: the Overall block above
@@ -743,21 +897,44 @@ def render_trend(data: dict) -> str:
                          "the Overall block above is the whole "
                          "suite</p>")
         else:
-            for cat, c in sorted(movers.items(),
-                                 key=lambda kv: (-kv[1]["sites"],
-                                                 kv[0])):
+            for cat in display_cats[1:]:
+                c = movers[cat]
                 crows = []
                 for m in trend.METRICS:
-                    metric_rows(crows, NBSP + m, m, c["rows"][m])
+                    metric_rows(crows, NBSP + m, m, c["rows"][m],
+                                cat=cat)
+                cat_notes = notes_list(cat)
+                marker_sup = ("" if not notes_by_cat.get(cat) else
+                              " " + marker_html(
+                                  [e["n"] for i, e in
+                                   notes_by_cat[cat]]))
                 inner.append(
                     "<details class=\"sect\">"
                     f"<summary>{esc(cat)} "
-                    f"({c['sites']} flaw sites)</summary>"
+                    f"({c['sites']} flaw sites)"
+                    f"{marker_sup}</summary>"
                     f"<div class=\"inner\">{table(header, crows)}"
-                    "</div></details>")
+                    f"{cat_notes}</div></details>")
             if static:
                 inner.append(f"<p class=\"muted\">({static} categories "
                              "never moved; omitted)</p>")
+            # Notes on non-rendered categories must not silently
+            # vanish: a static category with notes keeps them, under
+            # its name, after the blocks.
+            for cat, lst in sorted(notes_by_cat.items(),
+                                   key=lambda kv: (kv[0] is not None,
+                                                   kv[0] or "")):
+                if cat is None or cat in movers:
+                    continue
+                items = notes_list(cat)
+                if items:
+                    inner.append(f"<p><strong>{esc(cat)}</strong> "
+                                 "(never moved; notes below)</p>")
+                    inner.append(items)
+
+        if report_html:
+            inner.append("<h3>Reports</h3>")
+            inner.append("".join(report_html))
 
         anchor = slug(f"trend-{name}")
         parts.append(section(name, "".join(inner), anchor))

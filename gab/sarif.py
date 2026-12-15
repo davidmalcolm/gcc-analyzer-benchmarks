@@ -121,8 +121,10 @@ def _load(path: Path) -> dict:
 def parse_findings_json(path: Path) -> List[dict]:
     """Flatten GCC's old `-fdiagnostics-format=json` output (GCC 10-12).
 
-    GCC 10-12 predate SARIF: their machine-readable diagnostics are a
-    JSON array of diagnostic objects.  Per diagnostic, the shape
+    GCC 10-12 predate GCC's SARIF output support (added in GCC 13;
+    the SARIF standard itself dates from ~2017): their
+    machine-readable diagnostics are a JSON array of diagnostic
+    objects.  Per diagnostic, the shape
     (verified against real 10.5.0 and 12.3.0 output) is:
 
       * "locations"[0]["caret"] -- the primary location (line, column,

@@ -183,3 +183,95 @@ class TestRenderers(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestNotes(TrendTestCase):
+    """The --notes annotations: loading, matching, rendering."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.notes_dir = cls.tmp / "notes"
+        cls.notes_dir.mkdir(exist_ok=True)
+        (cls.notes_dir / "report.txt").write_text(
+            "Full report body.\nWith detail.\n")
+        cls.notes_file = cls.notes_dir / "notes.json"
+        cls.notes_file.write_text(json.dumps([
+            {"suite": "synthetic", "category": "null",
+             "from": "stub", "to": "stub",
+             "kind": "improvement",
+             "note": "the stub gained a detection",
+             "report": "report.txt"},
+            {"suite": "synthetic",
+             "from": "stub", "to": "stub",
+             "note": "overall note without a category"},
+            {"suite": "no-such-suite", "from": "stub", "to": "stub",
+             "note": "stale"},
+        ]))
+
+    def test_text_lists_notes_and_warnings(self):
+        code, out, _ = self.trend(str(self.run1), str(self.run2),
+                                  "--notes", str(self.notes_file))
+        self.assertEqual(code, 0)
+        self.assertIn("notes:", out)
+        self.assertIn("stub -> stub, null: the stub gained a "
+                      "detection", out)
+        self.assertIn("[report: report.txt]", out)
+        self.assertIn("!! note names unknown suite 'no-such-suite'",
+                      out)
+
+    def test_html_inlines_report_and_warns(self):
+        code, out, err = self.trend("--format", "html",
+                                    str(self.run1), str(self.run2),
+                                    "--notes", str(self.notes_file))
+        self.assertEqual(code, 0, err)
+        self.assert_valid_html(out)
+        self.assertIn("With detail.", out)   # report inlined
+        self.assertIn("Notes that matched nothing", out)
+        self.assertIn("unknown suite", out)
+
+    def test_json_carries_notes(self):
+        code, out, _ = self.trend("--json", str(self.run1),
+                                  str(self.run2),
+                                  "--notes", str(self.notes_file))
+        data = json.loads(out)
+        self.assertIn("notes", data)
+        entries = data["notes"]["entries"]
+        self.assertTrue(any(e["category"] == "null" for e in entries))
+        self.assertTrue(any(e["category"] is None for e in entries))
+        # The heavy drill-down text is not duplicated into the JSON.
+        self.assertTrue(all(e.get("report_text") is None
+                            for e in entries))
+
+    def test_missing_report_file_degrades(self):
+        nf = self.tmp / "notes" / "notes-missing-report.json"
+        nf.write_text(json.dumps([
+            {"suite": "synthetic", "from": "stub", "to": "stub",
+             "note": "note whose report is gone",
+             "report": "no-such-file.txt"}]))
+        code, out, err = self.trend("--format", "html",
+                                    str(self.run1), str(self.run2),
+                                    "--notes", str(nf))
+        self.assertEqual(code, 0, err)
+        self.assertIn("note whose report is gone", out)
+        self.assertIn("(report file missing)", out)
+
+    def test_bad_kind_is_an_error(self):
+        nf = self.tmp / "notes" / "notes-bad-kind.json"
+        nf.write_text(json.dumps([
+            {"suite": "synthetic", "from": "stub", "to": "stub",
+             "kind": "speculation", "note": "x"}]))
+        code, out, err = self.trend(str(self.run1), str(self.run2),
+                                    "--notes", str(nf))
+        self.assertNotEqual(code, 0)
+        self.assertIn("unknown kind 'speculation'", err)
+
+    def test_non_adjacent_pair_warns(self):
+        nf = self.tmp / "notes" / "notes-nonadjacent.json"
+        nf.write_text(json.dumps([
+            {"suite": "synthetic", "from": "a", "to": "b",
+             "note": "x"}]))
+        code, out, _ = self.trend(str(self.run1), str(self.run2),
+                                  "--notes", str(nf))
+        self.assertEqual(code, 0)
+        self.assertIn("not an adjacent pair", out)

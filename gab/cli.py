@@ -204,14 +204,37 @@ def cmd_trend(args) -> int:
     except FileNotFoundError as e:
         _die(str(e))
 
+    notes = None
+    if getattr(args, "notes", None):
+        try:
+            entries = trend.load_notes(expand(args.notes))
+        except trend.TrendError as e:
+            _die(f"{args.notes}: {e}")
+        except OSError as e:
+            _die(str(e))
+        notes = trend.match_notes(data, entries)
+
     if args.json:
-        json.dump(data, sys.stdout, indent=2, sort_keys=True)
+        out = dict(data)
+        if notes:
+            # Tuple keys and Path objects are not JSON; serialize the
+            # notes back to their schema shape, with the matched
+            # location spelled out per entry.
+            entries = []
+            for (suite, cat, i), es in notes["matched"].items():
+                for e in es:
+                    entries.append(dict(
+                        e, suite=suite, category=cat, column_index=i,
+                        report_path=None, report_text=None))
+            out["notes"] = {"entries": entries,
+                            "warnings": notes["warnings"]}
+        json.dump(out, sys.stdout, indent=2, sort_keys=True)
         print()
         return 0
     if args.format == "html":
-        print(htmlout.render_trend(data), end="")
+        print(htmlout.render_trend(data, notes), end="")
         return 0
-    print(trend.render_text(data), end="")
+    print(trend.render_text(data, notes), end="")
     return 0
 
 
@@ -1504,6 +1527,12 @@ def build_parser() -> argparse.ArgumentParser:
                    choices=sorted(scoring.MATCHERS),
                    help=f"what counts as a detection "
                         f"(default: {scoring.DEFAULT_MATCHER})")
+    s.add_argument("--notes", metavar="FILE",
+                   help="JSON annotations: per column-pair and "
+                        "category notes explaining the movement, "
+                        "with optional drill-down report files "
+                        "(scratch; annotate-only; format described "
+                        "in TREND-NOTES.md)")
     s.set_defaults(func=cmd_trend)
 
     s = sub.add_parser("run", parents=[common], help="run a suite under a compiler")
