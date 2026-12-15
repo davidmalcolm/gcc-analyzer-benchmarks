@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 import re
 from typing import List, Optional, Sequence, Tuple
 
+from gab import disputes
 from gab.scoring import (DEFAULT_MATCHER, MATCHERS, Counts, Report, Verdict,
                          classify, classify_expectation, score)
 
@@ -610,6 +611,38 @@ def diff_runs(
         }
 
     errors, warnings = check_compatible(manifest_before, manifest_after)
+
+    # Disputes are a scoring-time overlay, so both sides are read
+    # through the same one here.  Movement on a disputed expectation
+    # is movement in ground truth we have formally recorded
+    # disagreement with, and must not read the same as ordinary
+    # analyzer change (see gab/disputes.py).
+    suite_meta = manifest_after.get("suite") or {}
+    overlay = disputes.load_overlay(suite_meta.get("adapter")
+                                    or suite_meta.get("name"))
+    if overlay is not None:
+        m = disputes.match(overlay, records_after)
+        # Deltas are per expectation, named "<record>#<expectation id>".
+        disputed_names = {
+            ((f"{e.test}.{e.variant}" if e.variant else e.test)
+             + "#" + e.expectation)
+            for e in m.active}
+        touched = [d for d in deltas
+                   if d.name in disputed_names
+                   and (d.regressed or d.improved)]
+        if touched:
+            names = ", ".join(sorted(d.name for d in touched)[:6])
+            more = f" (+{len(touched) - 6} more)" if len(touched) > 6 else ""
+            warnings.append({
+                "scope": "results",
+                "message": (
+                    f"{len(touched)} disputed expectation(s) among the "
+                    f"changed results ({names}{more}): this movement "
+                    f"involves ground truth under dispute, so read it "
+                    f"against the overlay's rationale "
+                    f"(gab score --json 'disputes') before treating it "
+                    f"as analyzer change"),
+            })
     return DiffReport(
         castle_before=castle_b,
         castle_after=castle_a,

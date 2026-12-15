@@ -507,17 +507,18 @@ def render_timing(summary: dict) -> str:
 
 
 def render_score(report, manifest: dict, run_dir: str, castle=None,
-                 timing=None) -> str:
+                 timing=None, disputes=None) -> str:
     tc = manifest.get("toolchain") or {}
     suite = manifest.get("suite") or {}
     body, entries = _score_body(report, manifest, run_dir, prefix="",
-                                castle=castle, timing=timing)
+                                castle=castle, timing=timing,
+                                disputes=disputes)
     title = f"gab score -- {suite.get('name')} / {tc.get('name')}"
     return document(title, toc(entries) + body)
 
 
 def _score_body(report, manifest: dict, run_dir: str, prefix: str,
-                castle=None, timing=None):
+                castle=None, timing=None, disputes=None):
     """Body fragment plus (anchor, label) pairs for a table of contents."""
     tc = manifest.get("toolchain") or {}
     suite = manifest.get("suite") or {}
@@ -569,6 +570,10 @@ def _score_body(report, manifest: dict, run_dir: str, prefix: str,
                      for st, n in sorted(by_status.items())], numeric=[1]),
             "excluded", cls="bad")
 
+    if disputes and disputes.get("n_active"):
+        add("Disputed ground truth", _disputes_html(disputes),
+            "disputed")
+
     if castle:
         add("CASTLE score grid",
             render_castle_grid(castle["rows"], castle.get("cwe_names"),
@@ -587,6 +592,47 @@ def _score_body(report, manifest: dict, run_dir: str, prefix: str,
         add("Timing", render_timing(timing), "timing", open_=False)
 
     return "\n".join(parts), entries
+
+
+def _disputes_html(disputes: dict) -> str:
+    """The disputes section of a score page.
+
+    A caveat banner first -- the numbers above are the suite's own,
+    and disputes are recorded disagreement, not exclusions -- then
+    one row per active dispute, so the rationale is one scroll away
+    rather than one --json invocation away.
+    """
+    entries = disputes.get("entries") or []
+    verdicts = {}
+    for e in entries:
+        v = e.get("verdict") or "?"
+        verdicts[v] = verdicts.get(v, 0) + 1
+    counted = ", ".join(f"{n} as {v}" for v, n in sorted(verdicts.items()))
+    out = [caveats([
+        f"{len(entries)} disputed expectation(s) -- all still counted "
+        f"in the scores above ({counted}); nothing is excluded. "
+        "These are disagreements about ground truth, recorded on "
+        "the side.",
+    ], heading="Disputed ground truth")]
+    rows = []
+    for e in entries:
+        rows.append([
+            f"<span class=\"mono\">{esc(e.get('test') or '')}</span>",
+            esc(e.get("variant") or ""),
+            esc(e.get("kind") or ""),
+            esc(e.get("verdict") or ""),
+            esc(e.get("rationale") or ""),
+        ])
+    out.append(table(["test", "variant", "kind", "current", "rationale"],
+                     rows))
+    stale = disputes.get("stale") or []
+    if stale:
+        names = ", ".join(sorted(
+            {s.get("test") or "?" for s in stale}))
+        out.append(caveats([
+            f"content moved under {len(stale)} dispute(s): {names}",
+        ]))
+    return "".join(out)
 
 
 def render_score_group(reports, group_manifest: dict, root: str) -> str:
@@ -943,6 +989,9 @@ def render_failures(groups, report, manifest: dict, run_dir: str) -> str:
             if e["outcome"] == "FN" and e["lines"]:
                 truth += (" at line(s) "
                           + ", ".join(str(n) for n in e["lines"]))
+            if e.get("disputed"):
+                truth += (f" <span class=\"alarm\">"
+                          f"[disputed: {esc(e['disputed'])}]</span>")
             reported = "".join(
                 f"<div>{esc(f['rule'])} @{esc(f['line'])} "
                 f"<span class=\"muted\">{esc(f['message'][:90])}</span></div>"

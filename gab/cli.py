@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from typing import List, Optional
 
-from gab import __version__, diff, htmlout, model, scoring, timing
+from gab import __version__, diff, disputes, htmlout, model, scoring, timing
 from gab.castle_score import castle_score
 from gab.config import (expand, load_config, suite_adapter,
                         suite_options, suite_root)
@@ -686,6 +686,71 @@ def _score_group(args, root: Path) -> int:
     return 1 if combined.excluded else 0
 
 
+def _disputes_json(manifest: dict, records, matcher_name: str) -> dict:
+    """The disputes block for `score --json`.
+
+    The overlay's hash is pinned even when nothing is active: a score
+    is only reproducible if it records which overlay produced it, the
+    way the run manifest carries content_hash.  None means the suite
+    has no overlay at all.
+    """
+    suite = manifest.get("suite") or {}
+    overlay = disputes.load_overlay(suite.get("adapter")
+                                    or suite.get("name"))
+    if overlay is None:
+        return {"overlay": None}
+    m = disputes.match(overlay, records)
+    verdicts = disputes.verdicts_for(overlay, records, matcher_name)
+    entries = []
+    for e in m.active:
+        entries.append(dict(e.as_dict(), verdict=verdicts.get(e.key)))
+    return {
+        "overlay": overlay.sha256,
+        "n_active": len(m.active),
+        "n_pending": len(m.pending),
+        "n_stale": len(m.stale),
+        "entries": entries,
+        "stale": [e.as_dict() for e in m.stale],
+    }
+
+
+def _print_dispute_banner(pal, manifest: dict, records,
+                          matcher_name: str) -> None:
+    """The `N disputed` banner for `gab score`.
+
+    Annotate-only: nothing is excluded, no number moves.  The banner
+    appears only when a dispute is *active* -- consulted by this run
+    -- so a dispute against a skipped or absent test stays silent
+    and the banner keeps its meaning.  Styled after the
+    "N test(s) excluded" banner, since both say "this number is not
+    the naive reading of the suite".
+    """
+    suite = manifest.get("suite") or {}
+    overlay = disputes.load_overlay(suite.get("adapter")
+                                    or suite.get("name"))
+    if overlay is None:
+        return
+    m = disputes.match(overlay, records)
+    if m.active:
+        verdicts = disputes.verdicts_for(overlay, records, matcher_name)
+        kinds = ", ".join(f"{n} {k}"
+                          for k, n in sorted(m.counts_by_kind().items()))
+        by_outcome = {}
+        for v in verdicts.values():
+            by_outcome[v] = by_outcome.get(v, 0) + 1
+        counted = ", ".join(f"{n} as {o}"
+                            for o, n in sorted(by_outcome.items()))
+        print(pal.alarm(f"\n!! {len(m.active)} disputed expectation(s) "
+                        f"[{kinds}] -- all still counted in the scores "
+                        f"above ({counted}); see --json 'disputes'"))
+    if m.stale:
+        names = sorted({e.test for e in m.stale})
+        shown = ", ".join(names[:6])
+        more = f" ... +{len(names) - 6}" if len(names) > 6 else ""
+        print(pal.warn(f"!! content moved under {len(m.stale)} dispute(s): "
+                       f"{shown}{more}"))
+
+
 def _score_one(args, run_dir: Path) -> int:
     manifest, records = load_run(run_dir)
     try:
@@ -700,6 +765,7 @@ def _score_one(args, run_dir: Path) -> int:
         cs = _castle_score_for(manifest, records, args)
         if cs:
             out["castle_score"] = cs
+        out["disputes"] = _disputes_json(manifest, records, args.match)
         out["run"] = {
             "dir": str(run_dir),
             "toolchain": manifest.get("toolchain", {}).get("name"),
@@ -716,7 +782,9 @@ def _score_one(args, run_dir: Path) -> int:
                                    castle=_castle_grid_for(manifest,
                                                            records, args),
                                    timing=timing.summarize(
-                                       records, manifest.get("timeout"))),
+                                       records, manifest.get("timeout")),
+                                   disputes=_disputes_json(
+                                       manifest, records, args.match)),
               end="")
         return 1 if report.overall.excluded else 0
 
@@ -774,6 +842,8 @@ def _score_one(args, run_dir: Path) -> int:
             shown = ", ".join(names[:6])
             more = f" ... +{len(names) - 6}" if len(names) > 6 else ""
             print(f"     {status:<14} {len(names):>4}   {shown}{more}")
+
+    _print_dispute_banner(pal, manifest, records, args.match)
 
     if getattr(args, "castle_grid", False):
         cg = _castle_grid_for(manifest, records, args)
@@ -1157,7 +1227,20 @@ def _render_diff_text(args, report, mb, ma, perf_caveats, result_caveats,
     return 0 if report.clean else 1
 
 
-def _collect_failures(records, matcher_name, categories, skip_categories):
+def _disputed_map(manifest: dict):
+    """Active-plus-pending dispute entries for `failures`, keyed the
+    way _collect_failures builds expectation identities.  None when
+    the suite has no overlay."""
+    suite = manifest.get("suite") or {}
+    overlay = disputes.load_overlay(suite.get("adapter")
+                                    or suite.get("name"))
+    if overlay is None:
+        return None
+    return overlay.by_key()
+
+
+def _collect_failures(records, matcher_name, categories, skip_categories,
+                      disputed=None):
     """Group a run's false results by category.
 
     False positives and false negatives are the two shapes of "the
@@ -1179,7 +1262,10 @@ def _collect_failures(records, matcher_name, categories, skip_categories):
                     if e.get("id") == exp_id), {})
         locs = exp.get("locations") or []
         cmds = rec.get("commands") or []
+        d = (disputed or {}).get(
+            (rec.get("test_case"), rec.get("variant") or "", exp_id))
         entry = {
+            "disputed": d.kind if d else None,
             "name": v.name,
             "outcome": v.outcome,
             "category": v.category,
@@ -1235,7 +1321,8 @@ def _failures_one(args, run_dir: Path) -> int:
 
     try:
         report, groups = _collect_failures(records, args.match,
-                                           args.category, skip)
+                                           args.category, skip,
+                                           _disputed_map(manifest))
     except KeyError as e:
         _die(str(e))
 
@@ -1277,6 +1364,11 @@ def _failures_one(args, run_dir: Path) -> int:
         print(c.dim(f"hidden    : {len(hidden)} categories -fanalyzer does "
                     f"not attempt ({', '.join(hidden)});"))
         print(c.dim(f"            pass --all-categories to include them"))
+    n_disputed = sum(1 for entries in groups.values()
+                     for e in entries if e.get("disputed"))
+    if n_disputed:
+        print(c.warn(f"disputed  : {n_disputed} of the false results below "
+                     f"carry a dispute (marked); still counted"))
     print()
 
     if not groups:
@@ -1293,6 +1385,8 @@ def _failures_one(args, run_dir: Path) -> int:
             detail = (f"CWE-{e['cwe']}" if e["cwe"] else "")
             if e["outcome"] == "FN" and e["lines"]:
                 detail += f" at line(s) {', '.join(map(str, e['lines']))}"
+            if e.get("disputed"):
+                detail += f" [disputed: {e['disputed']}]"
             print(f"  {tag} {e['name']:<22} {detail}")
             if args.verbose:
                 for f in e["findings"]:
