@@ -118,6 +118,86 @@ def _load(path: Path) -> dict:
         raise ValueError(f"{path}: malformed SARIF: {e}") from None
 
 
+def parse_findings_json(path: Path) -> List[dict]:
+    """Flatten GCC's old `-fdiagnostics-format=json` output (GCC 10-12).
+
+    GCC 10-12 predate SARIF: their machine-readable diagnostics are a
+    JSON array of diagnostic objects.  Per diagnostic, the shape
+    (verified against real 10.5.0 and 12.3.0 output) is:
+
+      * "locations"[0]["caret"] -- the primary location (line, column,
+        file; "file" is the path as spelled to the compiler);
+      * "path" -- the analyzer's event path: a list of events, each
+        with an optional "location" (events like "...to here" have
+        none) and a human-readable "description";
+      * "children" -- notes attached to the diagnostic; empty for
+        analyzer diagnostics, whose events live in "path" instead;
+      * "option" -- the -W... name, the counterpart of a SARIF ruleId;
+      * "metadata"["cwe"] -- the CWE number, where SARIF would use
+        taxa.  Only analyzer diagnostics carry it.
+
+    Mapping that onto the findings shape of `parse_findings` is lossy
+    in one way the old format cannot help: there is no analogue of the
+    SARIF pending-diagnostic `kind` property, so `kind` is always None.
+
+    Event paths survive: "path" feeds `path_lines`, so the `path` and
+    `path+1` matchers keep working -- a little more weakly, since an
+    old-GCC event path is typically shorter than a modern SARIF
+    threadFlow, and matching will degrade toward primary-line matching
+    on cases a newer GCC would hit via the path.  That is expected and
+    fine.
+
+    Same contract as parse_findings: raises ValueError when the file is
+    not parseable -- a truncated document usually means the compiler
+    died partway, which must not silently score as "no findings".
+    """
+    doc = _load(path)
+    if not isinstance(doc, list):
+        raise ValueError(f"{path}: expected a JSON array of diagnostics, "
+                         f"got {type(doc).__name__}")
+    findings: List[dict] = []
+    for diag in doc:
+        if not isinstance(diag, dict):
+            continue
+        rule = diag.get("option") or ""
+        caret = {}
+        locs = diag.get("locations") or []
+        if locs and isinstance(locs[0], dict):
+            caret = locs[0].get("caret") or {}
+        cwe = (diag.get("metadata") or {}).get("cwe")
+        findings.append({
+            "rule": rule,
+            "analyzer": rule.startswith(ANALYZER_PREFIX),
+            "meta": rule in META_RULES,
+            "level": diag.get("kind"),
+            "cwes": [cwe] if isinstance(cwe, int) else [],
+            "kind": None,
+            "line": caret.get("line"),
+            "column": caret.get("column"),
+            "uri": caret.get("file"),
+            "path_lines": _path_lines_json(diag),
+            "message": (diag.get("message") or "")[:400],
+        })
+    return findings
+
+
+def _path_lines_json(diag: dict) -> List[int]:
+    """Event-path lines from an old-format diagnostic's "path" array.
+
+    Events without a location ("...to here") are skipped, as are
+    non-integer lines.
+    """
+    lines = set()
+    for event in diag.get("path") or []:
+        if not isinstance(event, dict):
+            continue
+        loc = event.get("location") or {}
+        ln = loc.get("line")
+        if isinstance(ln, int):
+            lines.add(ln)
+    return sorted(lines)
+
+
 #: Timevars worth keeping out of a -ftime-report.  Everything matching
 #: "analyzer*" is kept too; this is just the non-analyzer context.
 _KEEP_TIMEVARS = ("TOTAL",)
