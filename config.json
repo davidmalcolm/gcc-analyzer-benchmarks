@@ -24,9 +24,25 @@
     "                          'version': '2026.11.19.1'}",
     "",
     "`gab run -s all` runs every suite listed here, writing a parent",
-    "directory with one ordinary run directory per suite."
+    "directory with one ordinary run directory per suite.",
+    "",
+    "The gcc10..gcc15 toolchains run container images via podman.  The",
+    "bind mounts use the same paths inside and outside the container so",
+    "absolute source paths resolve unchanged; /tmp is mounted too,",
+    "because the smoke and output-mode probes compile from tempdirs",
+    "there.  Caveats: container startup adds ~0.2s wall per command,",
+    "and wait4 measures podman, not cc1, so timing and peak-RSS",
+    "figures for these toolchains are meaningless; the images have no",
+    "distro -devel headers, so tests needing curl/sqlite/mysql/etc.",
+    "headers will be compile-error; label=disable is used instead of",
+    ":Z because podman relabels a mount on every start, which is",
+    "prohibitive at one container per compile (switch to :Z for small,",
+    "self-contained work if you want SELinux separation).  Run these",
+    "with --memory-limit 0: the default host-side rlimit (ulimit -v)",
+    "kills podman's Go runtime (pthread_create failed, SIGABRT) before",
+    "the container starts; cap memory with --memory in the cc list",
+    "instead if a cap is wanted."
   ],
-
   "toolchains": {
     "system": {
       "cc": "/usr/bin/gcc",
@@ -45,6 +61,54 @@
       "build_dir": "${HOME}/coding/gcc-newgit-symbolic-value-rewrite/build/gcc",
       "src_dir": "${HOME}/coding/gcc-newgit-symbolic-value-rewrite/src",
       "description": "main development tree: analyzer symbolic value rewrite"
+    },
+    "gcc10": {
+      "cc": ["/usr/bin/podman", "run", "--rm", "--security-opt", "label=disable",
+             "-v", "${HOME}/coding/benchmark-suites:${HOME}/coding/benchmark-suites",
+             "-v", "${HOME}/coding/gcc-analyzer-benchmarks:${HOME}/coding/gcc-analyzer-benchmarks",
+             "-v", "/tmp:/tmp",
+             "docker.io/library/gcc:10.5.0", "gcc"],
+      "description": "GCC 10.5.0 in a container (json-stderr era); timings/RSS are podman's"
+    },
+    "gcc11": {
+      "cc": ["/usr/bin/podman", "run", "--rm", "--security-opt", "label=disable",
+             "-v", "${HOME}/coding/benchmark-suites:${HOME}/coding/benchmark-suites",
+             "-v", "${HOME}/coding/gcc-analyzer-benchmarks:${HOME}/coding/gcc-analyzer-benchmarks",
+             "-v", "/tmp:/tmp",
+             "docker.io/library/gcc:11.5.0", "gcc"],
+      "description": "GCC 11.5.0 in a container (json-stderr era); timings/RSS are podman's"
+    },
+    "gcc12": {
+      "cc": ["/usr/bin/podman", "run", "--rm", "--security-opt", "label=disable",
+             "-v", "${HOME}/coding/benchmark-suites:${HOME}/coding/benchmark-suites",
+             "-v", "${HOME}/coding/gcc-analyzer-benchmarks:${HOME}/coding/gcc-analyzer-benchmarks",
+             "-v", "/tmp:/tmp",
+             "docker.io/library/gcc:12.5.0", "gcc"],
+      "description": "GCC 12.5.0 in a container (json-stderr era); timings/RSS are podman's"
+    },
+    "gcc13": {
+      "cc": ["/usr/bin/podman", "run", "--rm", "--security-opt", "label=disable",
+             "-v", "${HOME}/coding/benchmark-suites:${HOME}/coding/benchmark-suites",
+             "-v", "${HOME}/coding/gcc-analyzer-benchmarks:${HOME}/coding/gcc-analyzer-benchmarks",
+             "-v", "/tmp:/tmp",
+             "docker.io/library/gcc:13.5.0", "gcc"],
+      "description": "GCC 13.5.0 in a container (sarif-stderr era); timings/RSS are podman's"
+    },
+    "gcc14": {
+      "cc": ["/usr/bin/podman", "run", "--rm", "--security-opt", "label=disable",
+             "-v", "${HOME}/coding/benchmark-suites:${HOME}/coding/benchmark-suites",
+             "-v", "${HOME}/coding/gcc-analyzer-benchmarks:${HOME}/coding/gcc-analyzer-benchmarks",
+             "-v", "/tmp:/tmp",
+             "docker.io/library/gcc:14.4.0", "gcc"],
+      "description": "GCC 14.4.0 in a container (sarif-stderr era); timings/RSS are podman's"
+    },
+    "gcc15": {
+      "cc": ["/usr/bin/podman", "run", "--rm", "--security-opt", "label=disable",
+             "-v", "${HOME}/coding/benchmark-suites:${HOME}/coding/benchmark-suites",
+             "-v", "${HOME}/coding/gcc-analyzer-benchmarks:${HOME}/coding/gcc-analyzer-benchmarks",
+             "-v", "/tmp:/tmp",
+             "docker.io/library/gcc:15.3.0", "gcc"],
+      "description": "GCC 15.3.0 in a container; timings/RSS are podman's"
     }
   },
 
