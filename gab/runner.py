@@ -28,6 +28,18 @@ Run directory layout
     <run>/sarif/<name>.sarif
     <run>/logs/<name>.txt   compiler stderr, only when non-empty
 
+For toolchains in the "sarif-file" mode (GCC 15+) the .sarif file is
+what the compiler wrote itself and the log is plain-text stderr.  For
+the older modes ("sarif-stderr", GCC 13-14; "json-stderr", GCC 10-12)
+the machine-readable output *is* stderr, so the captured stderr is
+promoted to the .sarif path under the same name and the log is dropped
+for clean compiles, where it would be a byte-identical duplicate.  A
+crash is the exception: there stderr holds truncated machine-readable
+output plus the ICE report, so the log is kept as evidence while the
+truncated document fails to parse and lands in the ice/bad-sarif
+statuses like any other compiler failure.  See gab/toolchain.py for the
+modes themselves.
+
 Ground truth is embedded in each record deliberately: a run directory is
 then self-contained and can be scored, diffed or archived on a machine
 that has neither the suite checkout nor the compiler.
@@ -51,7 +63,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
-from gab import __version__, model, sarif, scoring
+from gab import __version__, model, sarif, scoring, toolchain
 
 DEFAULT_ANALYZER_ARGS = ("-fanalyzer",)
 DEFAULT_TIMEOUT = 300.0
@@ -569,9 +581,28 @@ class VariantRunner:
     def _run_command(self, cmd, label: str, env) -> dict:
         sarif_path = self.sarif_dir / f"{label}.sarif"
         log_path = self.log_dir / f"{label}.txt"
+        try:
+            mode = self.toolchain.resolve_output_mode()
+        except ValueError as e:
+            # The compiler speaks none of the plumbings gab knows, so
+            # no command can produce findings.  Per command rather than
+            # aborting the run: the status tally then shows it as
+            # loudly as any other "the compiler produced nothing".
+            return {"label": label, "argv": list(self.toolchain.argv),
+                    "status": "bad-sarif", "findings": [], "sarif": None,
+                    "log": None, "error": str(e)}
+        if mode == toolchain.MODE_SARIF_FILE:
+            diag_flag = f"-fdiagnostics-add-output=sarif:file={sarif_path}"
+        elif mode == toolchain.MODE_SARIF_STDERR:
+            # The argument really is "sarif-stderr", not "sarif" --
+            # that spelling is rejected even by the releases that have
+            # the option.
+            diag_flag = "-fdiagnostics-format=sarif-stderr"
+        else:
+            diag_flag = "-fdiagnostics-format=json"
         argv = [
             *self.toolchain.argv, *cmd["compile_args"], *self.analyzer_args,
-            f"-fdiagnostics-add-output=sarif:file={sarif_path}",
+            diag_flag,
             # -S, not -c: the analyzer runs during compilation
             # proper, so the object file is never wanted, and
             # stopping before the assembler avoids failures that have
@@ -614,21 +645,48 @@ class VariantRunner:
         elif code not in (0, None):
             out["status"] = "compile-error"
 
+        if mode != toolchain.MODE_SARIF_FILE and log_text.strip():
+            # In the stderr modes the machine-readable output arrives
+            # on stderr, so the log file *is* it: promote it to the
+            # SARIF path so parsing and the run directory layout are
+            # the same in every mode.  On a crash the stderr is a
+            # truncated document followed by the ICE report; the
+            # truncated document fails to parse below and the log is
+            # kept, so nothing is silently lost.
+            sarif_path.write_text(log_text, encoding="utf-8")
+
+        parsed = False
         if sarif_path.is_file():
             try:
-                out["findings"] = sarif.parse_findings(sarif_path)
+                if mode == toolchain.MODE_JSON_STDERR:
+                    out["findings"] = sarif.parse_findings_json(sarif_path)
+                else:
+                    out["findings"] = sarif.parse_findings(sarif_path)
+                parsed = True
             except ValueError as e:
                 if out["status"] == "ok":
                     out["status"] = "bad-sarif"
                 out["error"] = str(e)
-            out["invocation"] = sarif.parse_invocation(sarif_path)
+            if mode != toolchain.MODE_JSON_STDERR:
+                out["invocation"] = sarif.parse_invocation(sarif_path)
             out["sarif"] = str(sarif_path.relative_to(self.out_dir))
             if not self.keep_sarif:
                 sarif_path.unlink(missing_ok=True)
                 out["sarif"] = None
         elif out["status"] == "ok":
             out["status"] = "bad-sarif"
-            out["error"] = "compiler produced no SARIF file"
+            out["error"] = ("compiler wrote no machine-readable output "
+                            "to stderr" if mode != toolchain.MODE_SARIF_FILE
+                            else "compiler produced no SARIF file")
+
+        if (mode != toolchain.MODE_SARIF_FILE and parsed
+                and out["status"] in ("ok", "compile-error")):
+            # The log was pure machine-readable output, already kept
+            # under sarif/; a byte-identical copy in logs/ would be
+            # noise.  Anything exceptional (ice, timeout, bad-sarif)
+            # keeps the log as evidence.
+            log_path.unlink(missing_ok=True)
+            log_text = ""
 
         if log_text.strip():
             out["log"] = str(log_path.relative_to(self.out_dir))
@@ -741,6 +799,13 @@ class VariantRunner:
         self._write(results, started, elapsed)
         return results
 
+    def _manifest_output_mode(self) -> Optional[str]:
+        """The resolved output mode for the manifest, never an error."""
+        try:
+            return self.toolchain.resolve_output_mode()
+        except ValueError:
+            return None
+
     def _write(self, results, started: float, elapsed: float) -> None:
         with open(self.out_dir / "results.jsonl", "w", encoding="utf-8") as f:
             for r in results:
@@ -767,6 +832,10 @@ class VariantRunner:
             "langs": self.langs,
             "analyzer_args": self.analyzer_args,
             "extra_args": self.extra_args,
+            # How diagnostics were obtained, since it is not derivable
+            # from the version string alone (distros backport).  None
+            # if the compiler supported none of the plumbings.
+            "output_mode": self._manifest_output_mode(),
             "toolchain": self.toolchain.identity(),
             "suite": {
                 "name": self.suite.name,
