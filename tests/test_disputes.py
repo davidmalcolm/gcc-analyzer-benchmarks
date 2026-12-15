@@ -377,3 +377,32 @@ class TestScoreAndFailuresAnnotation(CLITestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestDisputesHtmlConsolidation(unittest.TestCase):
+    """The score page writes each distinct rationale once."""
+
+    def test_shared_rationale_renders_once(self):
+        from gab import htmlout
+        disputes = {
+            "n_active": 2, "stale": [],
+            "entries": [
+                {"test": "fam_01", "variant": "omitbad",
+                 "kind": "property-dispute", "verdict": "FP",
+                 "rationale": "the good code genuinely leaks"},
+                {"test": "fam_02", "variant": "omitbad",
+                 "kind": "property-dispute", "verdict": "FP",
+                 "rationale": "the good code genuinely leaks"},
+                {"test": "odd_one", "variant": "omitbad",
+                 "kind": "property-dispute", "verdict": "FN",
+                 "rationale": "a different, single disagreement"},
+            ],
+        }
+        html_ = htmlout._disputes_html(disputes)
+        self.assertEqual(html_.count("the good code genuinely leaks"), 1)
+        self.assertEqual(html_.count("a different, single"), 1)
+        # All three tests are still individually listed.
+        for test in ("fam_01", "fam_02", "odd_one"):
+            self.assertIn(test, html_)
+        # The group summary carries the member count.
+        self.assertIn("2 test(s) [property-dispute]:", html_)

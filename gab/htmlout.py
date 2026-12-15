@@ -598,9 +598,11 @@ def _disputes_html(disputes: dict) -> str:
     """The disputes section of a score page.
 
     A caveat banner first -- the numbers above are the suite's own,
-    and disputes are recorded disagreement, not exclusions -- then
-    one row per active dispute, so the rationale is one scroll away
-    rather than one --json invocation away.
+    and disputes are recorded disagreement, not exclusions.  Then one
+    collapsible group per *distinct* rationale: a template family's
+    near-identical entries share their rationale, so it is written
+    once (as the group's summary) with the affected tests listed
+    inside, rather than repeated on every row.
     """
     entries = disputes.get("entries") or []
     verdicts = {}
@@ -614,17 +616,33 @@ def _disputes_html(disputes: dict) -> str:
         "These are disagreements about ground truth, recorded on "
         "the side.",
     ], heading="Disputed ground truth")]
-    rows = []
+
+    groups = {}
+    order = []
     for e in entries:
-        rows.append([
-            f"<span class=\"mono\">{esc(e.get('test') or '')}</span>",
-            esc(e.get("variant") or ""),
-            esc(e.get("kind") or ""),
-            esc(e.get("verdict") or ""),
-            esc(e.get("rationale") or ""),
-        ])
-    out.append(table(["test", "variant", "kind", "current", "rationale"],
-                     rows))
+        key = (e.get("rationale") or "", e.get("kind") or "")
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(e)
+    for rationale, kind in order:
+        members = groups[(rationale, kind)]
+        rows = "".join(
+            "<tr>"
+            f"<td><span class=\"mono\">{esc(e.get('test') or '')}"
+            "</span></td>"
+            f"<td>{esc(e.get('variant') or '')}</td>"
+            f"<td>{esc(e.get('verdict') or '')}</td>"
+            "</tr>"
+            for e in members)
+        out.append(
+            "<details class=\"dispute-group\" open>"
+            f"<summary>{len(members)} test(s) "
+            f"[{esc(kind)}]: {esc(rationale)}</summary>"
+            "<table><thead><tr><th>test</th><th>variant</th>"
+            "<th>current</th></tr></thead>"
+            f"<tbody>{rows}</tbody></table></details>")
+
     stale = disputes.get("stale") or []
     if stale:
         names = ", ".join(sorted(
