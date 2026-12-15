@@ -105,13 +105,22 @@ class TestProbeUnit(SmokeTestCase):
 
     def test_missing_sarif_is_reported(self):
         # A cc that exits 0 without writing the requested SARIF file:
-        # a "silent zero findings" misconfiguration.
+        # a "silent zero findings" misconfiguration.  With output-mode
+        # resolution, such a compiler fails one step earlier: none of
+        # the three plumbings can be verified, and the message names
+        # the config escape hatch.
         cc = write_script(self.tmp, "no-sarif.sh", "#!/bin/sh\nexit 0\n")
         failure = smoke_probe(Toolchain("silent", [str(cc)]))
         self.assertIsNotNone(failure)
-        self.assertIn("no SARIF", failure["summary"])
+        self.assertIn("supports none of the diagnostics output modes",
+                      failure["summary"])
 
     def test_truncated_sarif_is_reported(self):
+        # A cc that writes a truncated SARIF: resolution cannot verify
+        # any mode, so the failure is reported at probe time with the
+        # mode message.  (A compiler that resolves a mode and then
+        # truncates mid-run is bad-sarif per command; see
+        # test_old_formats.)
         cc = write_script(
             self.tmp, "bad-sarif.sh",
             "#!/bin/sh\n"
@@ -122,7 +131,8 @@ class TestProbeUnit(SmokeTestCase):
             "exit 0\n")
         failure = smoke_probe(Toolchain("truncated", [str(cc)]))
         self.assertIsNotNone(failure)
-        self.assertIn("invalid", failure["summary"])
+        self.assertIn("supports none of the diagnostics output modes",
+                      failure["summary"])
 
     def test_unexecutable_cc_is_reported(self):
         cc = write_script(self.tmp, "not-exec.sh", "#!/bin/sh\nexit 0\n")
@@ -198,7 +208,8 @@ class TestProbeInRun(SmokeTestCase):
                                  "-o", str(out_dir), "--force", "-q")
         self.assertEqual(code, 2)
         self.assertIn("TOOLCHAIN MISCONFIGURED", err)
-        self.assertIn("no SARIF", err)
+        self.assertIn("supports none of the diagnostics output modes",
+                      err)
         self.assertFalse((out_dir / "results.jsonl").exists())
 
     def test_unexecutable_cc_aborts(self):

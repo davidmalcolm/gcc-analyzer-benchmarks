@@ -125,8 +125,11 @@ class TestOutputModeProbe(OldFormatsTestCase):
 
     def test_unusable_toolchain_fails_loudly_per_command(self):
         """A compiler speaking none of the plumbings must not silently
-        score as zero findings: every command reports bad-sarif with the
-        reason, and the run says so."""
+        score as zero findings: the run aborts before any test, with
+        the reason, quoting the compiler's own option diagnostics.
+        (Mid-run bad-sarif remains per command, for a compiler that
+        resolves a mode but produces unparseable output on a real
+        test -- see the truncated-document tests.)"""
         cfg = json.loads(self.config.read_text())
         cfg["toolchains"]["stub-none"] = {
             "cc": str(self.compiler), "env": {"GAB_STUB_MODES": ""}}
@@ -136,12 +139,11 @@ class TestOutputModeProbe(OldFormatsTestCase):
         code, _out, err = run_cli(
             "--config", str(path), "run", "-t", "stub-none", "-s",
             "synthetic", "-o", str(out), "--force", "-q")
-        recs = self.records(out)
-        self.assertEqual({r["status"] for r in recs.values()},
-                         {"bad-sarif"})
+        self.assertEqual(code, 2)
+        self.assertIn("TOOLCHAIN MISCONFIGURED", err)
         self.assertIn("supports none of the diagnostics output modes",
-                      recs["hit-exact"]["commands"][0]["error"])
-        self.assertIn("bad-sarif", err)
+                      err)
+        self.assertFalse((out / "results.jsonl").exists())
 
 
 class TestSarifStderrMode(OldFormatsTestCase):

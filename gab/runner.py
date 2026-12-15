@@ -64,6 +64,10 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
 from gab import __version__, model, sarif, scoring, toolchain
+# Bare names: smoke_probe's parameter is named "toolchain" (the
+# object), which shadows the module inside that function.
+from gab.toolchain import (MODE_JSON_STDERR, MODE_SARIF_FILE,
+                           MODE_SARIF_STDERR)  # noqa: F401
 
 DEFAULT_ANALYZER_ARGS = ("-fanalyzer",)
 DEFAULT_TIMEOUT = 300.0
@@ -137,11 +141,40 @@ def smoke_probe(toolchain, analyzer_args=(), extra_args=(),
         src.write_text(SMOKE_PROBE_SOURCE, encoding="utf-8")
         sarif_path = tmp / "smoke-probe.sarif"
         log_path = tmp / "smoke-probe.txt"
-        # The same invocation shape as VariantRunner._run_command, so
-        # that whatever a real test would trip, the probe trips too.
+
+        diag_flag = None
+        try:
+            mode = toolchain.resolve_output_mode()
+        except OSError as e:
+            return {"argv": list(toolchain.argv),
+                    "summary": f"could not execute the compiler: {e}",
+                    "stderr": ""}
+        except ValueError as e:
+            # None of the known plumbings worked.  That is a
+            # misconfiguration as far as a run is concerned -- every
+            # command would be bad-sarif -- so the run aborts here
+            # rather than produce thousands of identical failures.
+            # A plain compile (no diagnostics flag) still runs first,
+            # so the banner can quote the compiler's own stderr: for
+            # a broken build that is the actual error (a loader
+            # failure, say), for a format-less compiler it is the
+            # option diagnostics.
+            mode = None
+            reason = str(e)
+        else:
+            # The same invocation shape as VariantRunner._run_command,
+            # in the toolchain's own output mode, so that whatever a
+            # real test would trip, the probe trips too.
+            if mode == MODE_SARIF_FILE:
+                diag_flag = f"-fdiagnostics-add-output=sarif:file={sarif_path}"
+            elif mode == MODE_SARIF_STDERR:
+                diag_flag = "-fdiagnostics-format=sarif-stderr"
+            else:
+                diag_flag = "-fdiagnostics-format=json"
+
         argv = [
             *toolchain.argv, *analyzer_args,
-            f"-fdiagnostics-add-output=sarif:file={sarif_path}",
+            *([diag_flag] if diag_flag else []),
             *extra_args, "-S", "-o", os.devnull, str(src),
         ]
         try:
@@ -166,12 +199,26 @@ def smoke_probe(toolchain, analyzer_args=(), extra_args=(),
             return fail(f"killed by signal {sig}")
         if code not in (0, None):
             return fail(f"exited with status {code}")
+        if mode is None:
+            # The plain compile succeeded, so the compiler runs but
+            # speaks no format gab knows.
+            return fail(reason)
+        if mode != MODE_SARIF_FILE and stderr.strip():
+            # In the stderr modes the machine-readable output *is* the
+            # stderr, exactly as in _run_command: promote it to the
+            # SARIF path so validation is the same in every mode.
+            sarif_path.write_text(stderr, encoding="utf-8")
         if not sarif_path.is_file():
-            return fail("compiled, but produced no SARIF output")
+            return fail("compiled, but produced no machine-readable "
+                        "output")
         try:
-            sarif.parse_findings(sarif_path)
+            if mode == MODE_JSON_STDERR:
+                sarif.parse_findings_json(sarif_path)
+            else:
+                sarif.parse_findings(sarif_path)
         except ValueError as e:
-            return fail(f"compiled, but its SARIF output is invalid: {e}")
+            return fail("compiled, but its machine-readable output is "
+                        f"invalid: {e}")
     return None
 
 
