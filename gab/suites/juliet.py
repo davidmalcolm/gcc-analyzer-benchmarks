@@ -88,13 +88,18 @@ SKIP_CPP = "-fanalyzer has no C++ support yet"
 #: int-conversion and incompatible-pointer-types became errors.  Most
 #: visibly, the CWE-242 family's premise is calling gets(), which
 #: modern glibc no longer declares at all.  Downgrade to warnings so
-#: the analyzer gets to run on the code, as svcomp.py does.
+#: the analyzer gets to run on the code, as svcomp.py does.  The two
+#: GCC 14+ newcomers use the plain -Wno- spelling: unknown -Wno-
+#: options are silently ignored by older compilers, whereas the
+#: -Wno-error= form of an unknown option is a hard error pre-GCC 14.
+#: Silencing them costs nothing here -- they are front-end warnings,
+#: and only analyzer findings are scored.
 GCC14_DOWNGRADES = (
     "-Wno-error=implicit-function-declaration",
     "-Wno-error=int-conversion",
     "-Wno-error=incompatible-pointer-types",
-    "-Wno-error=implicit-int",
-    "-Wno-error=return-mismatch",
+    "-Wno-implicit-int",
+    "-Wno-return-mismatch",
 )
 
 #: Categories -fanalyzer does not attempt, from the triage of the smoke

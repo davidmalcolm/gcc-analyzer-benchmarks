@@ -82,13 +82,16 @@ PROPERTY_CWES: Dict[str, tuple] = {
 #: analyzer see the code at all, and none of them is the property
 #: under test here (unlike CASTLE, where a couple of tests *are* the
 #: int-conversion).  `-std=` does not control these; the defaults
-#: changed independently of it.
+#: changed independently of it.  The two GCC 14+ newcomers use the
+#: plain -Wno- spelling: unknown -Wno- options are silently ignored
+#: by older compilers, whereas the -Wno-error= form of an unknown
+#: option is a hard error pre-GCC 14.
 GCC14_DOWNGRADES = (
     "-Wno-error=implicit-function-declaration",
     "-Wno-error=int-conversion",
     "-Wno-error=incompatible-pointer-types",
-    "-Wno-error=implicit-int",
-    "-Wno-error=return-mismatch",
+    "-Wno-implicit-int",
+    "-Wno-return-mismatch",
 )
 
 DEFAULT_PROPERTIES = ("valid-memsafety", "valid-memcleanup")
