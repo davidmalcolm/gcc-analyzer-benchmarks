@@ -406,7 +406,16 @@ Longer-term
   changed which directory SARIF is written to (PR diagnostics/110522,
   commit 6fe28020cae5), so output location differs for 13-15.  A
   toolchain abstraction over "how do I get machine-readable output from
-  this compiler" would be needed.
+  this compiler" would be needed.  -- DONE: gab/toolchain.py now probes
+  for and caches a per-toolchain "output mode" (sarif-file, sarif-stderr
+  for 13-14 via -fdiagnostics-format=sarif-stderr, json-stderr for 10-12
+  via -fdiagnostics-format=json), overridable with an "output_mode" key
+  in the toolchain's config entry; the runner promotes captured stderr
+  to the run's sarif/ path in the stderr modes, and gab/sarif.py parses
+  the old JSON format (whose event path lives in "path" and whose CWE
+  lives in "metadata", verified against real 10.5.0/12.3.0/13.2.0).
+  Remaining: actually running the suites across the whole release
+  history on the machine with the cc1 builds.
 
 * Per-test kernel-level performance data (SystemTap / eBPF).  Deferred,
   and the case is weak as stated: `wait4` already gives per-process peak
