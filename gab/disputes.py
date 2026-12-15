@@ -133,6 +133,57 @@ class Entry:
         }
 
 
+#: Shared entry fields that a group declares once for all its tests.
+_GROUP_FIELDS = ("kind", "status", "rationale", "upstream")
+
+
+def _expand(item: dict) -> List[Entry]:
+    """One overlay item to flat entries.
+
+    Two shapes are accepted, so a template family's near-identical
+    entries can share one rationale instead of repeating it per test:
+
+    * flat -- {"test": "...", "variant": ..., "expectation": ...,
+      "kind": ..., "rationale": ...} -- one entry, exactly as before;
+    * grouped -- {"tests": ["...", ...], "variant": ...,
+      "expectation": "...", "kind": ..., "rationale": ...} -- the
+      shared fields apply to every listed test.
+
+    Test names are exact in both shapes: no globs, so a renamed or
+    newly-added test cannot silently fall under a dispute -- a rename
+    surfaces through the existing stale/skew warning.
+    """
+    if "test" in item and "tests" in item:
+        raise DisputeError(
+            f"overlay item has both 'test' and 'tests': {item!r}")
+    if "test" in item:
+        return [Entry(item)]
+    if "tests" not in item:
+        raise DisputeError(
+            f"overlay item has neither 'test' nor 'tests': {item!r}")
+    tests = item["tests"]
+    if not isinstance(tests, list) or not tests:
+        raise DisputeError(
+            f"grouped item needs a non-empty 'tests' list: {item!r}")
+    shared = {f: item[f] for f in _GROUP_FIELDS if f in item}
+    if "rationale" not in shared:
+        raise DisputeError(
+            f"grouped item has no rationale; a dispute that cannot "
+            f"be written down is not one: {item!r}")
+    out = []
+    for test in tests:
+        if not isinstance(test, str):
+            raise DisputeError(f"non-string test name {test!r} in "
+                               f"{item!r}")
+        entry = dict(shared)
+        entry["test"] = test
+        if "variant" in item:
+            entry["variant"] = item["variant"]
+        entry["expectation"] = item["expectation"]
+        out.append(Entry(entry))
+    return out
+
+
 class Overlay:
     """A loaded, validated overlay for one suite adapter."""
 
@@ -152,7 +203,9 @@ class Overlay:
                 f"{path}: unsupported overlay version {raw['version']!r}")
         self.suite: str = raw["suite"]
         self.notes: str = raw.get("notes", "")
-        self.entries: List[Entry] = [Entry(d) for d in raw["disputes"]]
+        self.entries: List[Entry] = []
+        for item in raw["disputes"]:
+            self.entries.extend(_expand(item))
         keys = [e.key for e in self.entries]
         if len(keys) != len(set(keys)):
             dupes = sorted(k for k in keys if keys.count(k) > 1)

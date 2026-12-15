@@ -105,6 +105,57 @@ class TestOverlayValidation(unittest.TestCase):
                              disputes.Overlay(path).sha256)
 
 
+class TestGroupedEntries(unittest.TestCase):
+    """The consolidated file format: shared fields, exact test lists."""
+
+    def _load(self, items, tmpdir):
+        write_overlay(Path(tmpdir), "suite-g", items)
+        return disputes.load_overlay("suite-g", Path(tmpdir))
+
+    def test_group_expands_to_one_entry_per_test(self):
+        item = {"tests": ["t1", "t2", "t3"],
+                "variant": "omitbad",
+                "expectation": "CWE-401:pass@-",
+                "kind": "property-dispute",
+                "rationale": "shared rationale"}
+        overlay = self._load([item], "/tmp/disp-group-1")
+        self.assertEqual([e.test for e in overlay.entries],
+                         ["t1", "t2", "t3"])
+        for e in overlay.entries:
+            self.assertEqual(e.rationale, "shared rationale")
+            self.assertEqual(e.key,
+                             (e.test, "omitbad", "CWE-401:pass@-"))
+
+    def test_group_and_flat_items_mix(self):
+        group = {"tests": ["t1"], "expectation": "CWE-401:pass@-",
+                 "kind": "mislabelled", "rationale": "group"}
+        flat = entry(test="t2", rationale="flat")
+        overlay = self._load([group, flat], "/tmp/disp-group-2")
+        self.assertEqual(len(overlay.entries), 2)
+        self.assertEqual(overlay.entries[0].kind, "mislabelled")
+        self.assertEqual(overlay.entries[1].rationale, "flat")
+
+    def test_test_and_tests_together_is_rejected(self):
+        with self.assertRaises(disputes.DisputeError):
+            self._load([dict(entry(), tests=["t"])], "/tmp/disp-group-3")
+
+    def test_neither_test_nor_tests_is_rejected(self):
+        with self.assertRaises(disputes.DisputeError):
+            self._load([{"expectation": "x", "kind": "mislabelled",
+                         "rationale": "y"}], "/tmp/disp-group-4")
+
+    def test_empty_tests_list_is_rejected(self):
+        with self.assertRaises(disputes.DisputeError):
+            self._load([{"tests": [], "expectation": "x",
+                         "kind": "mislabelled", "rationale": "y"}],
+                       "/tmp/disp-group-5")
+
+    def test_group_without_rationale_is_rejected(self):
+        with self.assertRaises(disputes.DisputeError):
+            self._load([{"tests": ["t"], "expectation": "x",
+                         "kind": "mislabelled"}], "/tmp/disp-group-6")
+
+
 class TestMatch(unittest.TestCase):
     def _match(self, entries, records):
         import tempfile
