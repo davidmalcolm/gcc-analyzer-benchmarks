@@ -17,6 +17,12 @@ handling, SARIF parsing, status classification and crash detection are
 exercised end to end on every run of the tests, including the paths for
 an ICE, a hang and a malformed SARIF, which are impossible to provoke
 on demand with a real compiler.
+
+The stub can also emulate older GCC releases' diagnostics plumbing:
+$GAB_STUB_MODES selects which of gab's output modes it accepts
+("sarif-file", the default, plus "sarif-stderr" for GCC 13-14 and
+"json-stderr" for GCC 10-12), so the probe and both stderr-based modes
+are testable with no real compiler either.
 """
 
 from __future__ import annotations
@@ -46,14 +52,50 @@ STUB_COMPILER = r'''#!/usr/bin/env python3
 import json, os, re, sys, time
 
 argv = sys.argv[1:]
+# Which diagnostics plumbing this stub accepts, so that tests can
+# emulate GCC releases that predate -fdiagnostics-add-output (see
+# gab/toolchain.py's output modes).  gab's probe asks the compiler
+# which of the three it understands.
+modes = set(m for m in
+            os.environ.get("GAB_STUB_MODES", "sarif-file").split(",") if m)
+
 sarif_path = None
+diag_format = None
 source = None
 for a in argv:
     m = re.match(r"-fdiagnostics-add-output=sarif:file=(.*)", a)
     if m:
         sarif_path = m.group(1)
-    elif a.endswith(".c"):
+    m = re.match(r"-fdiagnostics-format=([\w-]+)", a)
+    if m:
+        diag_format = m.group(1)
+    if a.endswith(".c"):
         source = a
+
+def unsupported(opt):
+    sys.stderr.write("stubgcc: error: unrecognized command line option "
+                     "'%s'\n" % opt)
+    sys.exit(1)
+
+if sarif_path is not None and "sarif-file" not in modes:
+    unsupported("-fdiagnostics-add-output=sarif")
+if diag_format == "sarif-stderr" and "sarif-stderr" not in modes:
+    unsupported("-fdiagnostics-format=sarif-stderr")
+if diag_format == "json" and "json-stderr" not in modes:
+    unsupported("-fdiagnostics-format=json")
+if diag_format not in (None, "sarif-stderr", "json"):
+    unsupported("-fdiagnostics-format=" + diag_format)
+
+# Where this invocation's diagnostics go, mirroring how the real
+# compiler behaves in each output mode.
+if diag_format == "sarif-stderr":
+    emit = "sarif-stderr"
+elif diag_format == "json":
+    emit = "json-stderr"
+elif sarif_path is not None:
+    emit = "sarif-file"
+else:
+    emit = None
 
 if "--version" in argv:
     print("stubgcc (GCC) 99.1.0 20260101 (experimental)")
@@ -78,23 +120,28 @@ text = open(source).read() if source else ""
 if "GAB_HANG" in text:
     time.sleep(3600)
 if "GAB_ICE" in text:
+    if emit in ("sarif-stderr", "json-stderr"):
+        # Like a real crash on GCC 13/10: the machine-readable output
+        # is cut short mid-document and the ICE report is appended to
+        # the same stream.
+        sys.stderr.write('{"runs": [{"resu' if emit == "sarif-stderr"
+                         else '[{"children": [{"re')
     sys.stderr.write("%s: internal compiler error: Segmentation fault\n"
                      % source)
     sys.stderr.write("Please submit a full bug report.\n")
     sys.exit(1)
-if "GAB_COMPILE_ERROR" in text:
+if "GAB_COMPILE_ERROR" in text and emit in (None, "sarif-file"):
     sys.stderr.write("%s:1:1: error: synthetic failure\n" % source)
     sys.exit(1)
 if "GAB_NO_SARIF" in text:
     sys.exit(0)
-if sarif_path and "GAB_BAD_SARIF" in text:
-    open(sarif_path, "w").write('{"runs": [{"resu')
-    sys.exit(0)
 
 results = []
+oldjson = []
 # GAB_EMIT_FINDING:<rule>:<cwe>:<line>:<path lines, dash separated>
 for m in re.finditer(r"GAB_EMIT_FINDING:([\w-]+):(\d+):(\d+):([\d-]*)", text):
     rule, cwe, line, path = m.groups()
+    path_lines = [int(p) for p in path.split("-") if p]
     results.append({
         "ruleId": rule,
         "level": "warning",
@@ -108,11 +155,32 @@ for m in re.finditer(r"GAB_EMIT_FINDING:([\w-]+):(\d+):(\d+):([\d-]*)", text):
             {"location": {"physicalLocation": {
                 "artifactLocation": {"uri": os.path.basename(source)},
                 "region": {"startLine": int(p)}}}}
-            for p in path.split("-") if p]}]}] if path else [],
+            for p in path_lines]}]}] if path_lines else [],
+    })
+    # The same finding in GCC 10-12's -fdiagnostics-format=json shape:
+    # the event path is the "path" array and the CWE hides in
+    # "metadata".  Shapes checked against real GCC 10.5.0 and 12.3.0.
+    oldjson.append({
+        "kind": "warning",
+        "message": "synthetic %s" % rule,
+        "option": rule,
+        "locations": [{"caret": {"file": os.path.abspath(source),
+                                 "line": int(line), "column": 3}}],
+        "path": [{"location": {"file": os.path.abspath(source),
+                               "line": ln, "column": 1},
+                  "description": "event at line %d" % ln,
+                  "depth": 1, "function": "f"}
+                 for ln in path_lines]
+                 # Events without a location occur in real output
+                 # ("...to here"); the parser must skip them.
+                 + [{"description": "...to here", "depth": 1,
+                     "function": "f"}],
+        "children": [],
+        "metadata": {"cwe": int(cwe)},
     })
 
-if sarif_path:
-    doc = {
+def make_doc():
+    return {
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
         "version": "2.1.0",
         "runs": [{
@@ -130,9 +198,28 @@ if sarif_path:
             "results": results,
         }],
     }
+
+exit_code = 1 if "GAB_COMPILE_ERROR" in text else 0
+if emit == "sarif-stderr":
+    if "GAB_BAD_SARIF" in text:
+        sys.stderr.write('{"runs": [{"resu')
+    else:
+        sys.stderr.write(json.dumps(make_doc()))
+    sys.exit(exit_code)
+if emit == "json-stderr":
+    if "GAB_BAD_SARIF" in text:
+        sys.stderr.write('[{"children": [{"re')
+    else:
+        sys.stderr.write(json.dumps(oldjson))
+    sys.exit(exit_code)
+if sarif_path and "GAB_BAD_SARIF" in text:
+    open(sarif_path, "w").write('{"runs": [{"resu')
+    sys.exit(0)
+
+if sarif_path:
     with open(sarif_path, "w") as f:
-        json.dump(doc, f)
-sys.exit(0)
+        json.dump(make_doc(), f)
+sys.exit(exit_code)
 '''
 
 
