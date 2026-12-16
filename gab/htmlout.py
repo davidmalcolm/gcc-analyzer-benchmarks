@@ -691,7 +691,8 @@ def _col_short(col: dict) -> str:
     return col.get("label") or "?"
 
 
-def render_trend(data: dict, notes: Optional[dict] = None) -> str:
+def render_trend(data: dict, notes: Optional[dict] = None,
+                 apply_disputes: bool = False) -> str:
     """The `gab trend` page: one column per run, movement between
     adjacent runs, per suite and per category.
 
@@ -699,6 +700,10 @@ def render_trend(data: dict, notes: Optional[dict] = None) -> str:
     is a separate coloured mark (the design system's .good/.bad
     status classes) that always carries its sign, so colour is never
     the only channel and the page reads correctly in greyscale.
+
+    With APPLY_DISPUTES, the tables show the scores with disputed
+    expectations applied, and each dispute carries a footnote at
+    the first column where applying it changed a number.
     """
     cols = data["columns"]
     labels = [esc(c["label"]) for c in cols]
@@ -713,6 +718,18 @@ def render_trend(data: dict, notes: Optional[dict] = None) -> str:
         "carries its sign, so the page reads in greyscale.  "
         "Percentages are scored under the matcher recorded in each "
         "run; counts move only when the compiler did.</p>")
+    if apply_disputes:
+        # Said once, prominently, at the top -- a number that is not
+        # the suite's own must be impossible to miss, not something
+        # the reader discovers at the third footnote.
+        parts.append(caveats([
+            "scores shown with disputed expectations applied "
+            "(--apply-disputes): each is re-scored into the "
+            "\"the analyzer was right\" cell, and a footnote marks "
+            "the first column where that changed a number",
+            "the suite's own numbers are what the same command "
+            "without --apply-disputes shows",
+        ], heading="Disputes applied"))
 
     matched = (notes or {}).get("matched", {})
     for w in (notes or {}).get("warnings", []):
@@ -739,7 +756,7 @@ def render_trend(data: dict, notes: Optional[dict] = None) -> str:
         # expanding reveals).  Numbers follow display order, so each
         # block's notes are contiguous.
         movers = {cat: c for cat, c in s["categories"].items()
-                  if trend.moved(c)}
+                  if trend.moved(c, apply_disputes)}
         display_cats = [None] + sorted(movers,
                                        key=lambda cat: (-movers[cat]["sites"],
                                                         cat))
@@ -760,10 +777,46 @@ def render_trend(data: dict, notes: Optional[dict] = None) -> str:
                 if sname == name:
                     notes_by_cat.setdefault(cat, []).extend(
                         (i, e) for e in es)
+
+        # Applied disputes become footnotes of their own, so the
+        # numbers can say "0" while the page still says where each
+        # zero came from.  One footnote per group (same rationale),
+        # attached at the first column where applying it changed a
+        # number -- a long-lived adjustment reads as one annotation,
+        # not a row of them.
+        if apply_disputes:
+            for g in (s.get("applied") or {}).get("groups") or []:
+                if not g["columns"]:
+                    continue
+                gcat = (None if len(s["categories"]) == 1
+                        else g["category"])
+                tests = g["tests"]
+                if len(tests) == 1:
+                    subject = tests[0]
+                else:
+                    shown = ", ".join(tests[:2])
+                    if len(tests) > 2:
+                        shown += ", …"
+                    subject = f"{len(tests)} tests ({shown})"
+                notes_by_cat.setdefault(gcat, []).append((
+                    g["columns"][0],
+                    {"dispute": True,
+                     "cols": trend.col_runs(labels, g["columns"]),
+                     "note": f"{subject} re-scored {g['from']} → "
+                             f"{g['to']} — {g['rationale']}",
+                     "url": g["url"]}))
         n_seq = 0
         for cat in display_cats:
             for i, e in sorted(notes_by_cat.get(cat, []),
                                key=lambda t: t[0]):
+                n_seq += 1
+                e["n"] = n_seq
+        # Notes on categories that never moved still render (under
+        # their name, after the blocks), so they need numbers too.
+        for cat in sorted((c for c in notes_by_cat
+                           if c not in display_cats),
+                          key=lambda c: (c is not None, c or "")):
+            for i, e in sorted(notes_by_cat[cat], key=lambda t: t[0]):
                 n_seq += 1
                 e["n"] = n_seq
 
@@ -771,7 +824,12 @@ def render_trend(data: dict, notes: Optional[dict] = None) -> str:
 
         def note_item(e, with_pair=True):
             sname = slug(f"trend-{name}")
-            if with_pair:
+            if e.get("dispute"):
+                # An applied-dispute footnote: the columns are where
+                # it was applied, not a from → to transition.
+                lead = (f"<strong>[{e['n']}] {e['cols']}"
+                        "</strong> — ")
+            elif with_pair:
                 pair = (f"{_col_short(by_label[e['from']])} → "
                         f"{_col_short(by_label[e['to']])}")
                 lead = f"<strong>[{e['n']}] {pair}</strong> — "
@@ -852,12 +910,29 @@ def render_trend(data: dict, notes: Optional[dict] = None) -> str:
                      for cat_l, lst in notes_by_cat.items()
                      for i2, e in lst
                      for c2 in [cat_l])
-                    if c2 == cat and i2 == i]
+                    if c2 == cat and i2 == i and not e.get("dispute")]
             if not nums:
                 return ""
             return "<br />" + marker_html(nums)
 
-        def metric_rows(rows, label, metric, series, cat=None):
+        def dispute_markers(cat, i):
+            """Footnote markers for a dispute applied at this column.
+
+            Only the first column of each dispute's range carries
+            the marker, so a long-lived adjustment reads as one
+            annotation, not a row of them; the footnote itself names
+            the full range.
+            """
+            nums = [e["n"] for c2, lst in notes_by_cat.items()
+                    for i2, e in lst
+                    if e.get("dispute") and (c2 == cat or cat is None)
+                    and i2 == i]
+            if not nums:
+                return ""
+            return "<br />" + marker_html(nums)
+
+        def metric_rows(rows, label, metric, series, cat=None,
+                        raw_series=None):
             cells = [label]
             for i, v in enumerate(series):
                 val = "—" if v is None else (
@@ -879,13 +954,22 @@ def render_trend(data: dict, notes: Optional[dict] = None) -> str:
                 # markers, right after the delta it explains.
                 if metric == "TP":
                     delta += cell_markers(cat, i)
+                # A count cell that an applied dispute moved carries
+                # the dispute's footnote, so a re-scored number never
+                # looks like the suite's own.
+                if (apply_disputes and raw_series is not None
+                        and metric in ("TP", "FN", "FP")
+                        and raw_series[i] != v):
+                    delta += dispute_markers(cat, i)
                 cells.append(val + delta)
             rows.append(cells)
 
         rows = [header]
         rows.append([f"<strong>Overall</strong>"] + [""] * len(labels))
+        ov = s["overall_applied"] if apply_disputes else s["overall"]
         for m in trend.METRICS:
-            metric_rows(rows, m, m, s["overall"][m], cat=None)
+            metric_rows(rows, m, m, ov[m], cat=None,
+                        raw_series=s["overall"][m])
         inner.append(table(header, rows[1:]))
         inner.append(notes_list(None))
         if d.get("n_active"):
@@ -898,11 +982,12 @@ def render_trend(data: dict, notes: Optional[dict] = None) -> str:
                     body += (f" <a href=\"{esc(e['url'])}\">"
                              f"[{_url_label(e['url'])}]</a>")
                 items.append(f"<li><strong>{what}</strong> — {body}</li>")
+            tail = ("re-scored above where applied" if apply_disputes
+                    else "still counted above")
             inner.append(
                 f'<details class="sect">'
                 f"<summary>Disputed ground truth "
-                f"({d['n_active']} expectation(s), still counted "
-                f"above)</summary>"
+                f"({d['n_active']} expectation(s), {tail})</summary>"
                 f'<div class="inner">'
                 f'<ul class="notes">{"".join(items)}</ul>'
                 "</div></details>")
@@ -919,9 +1004,11 @@ def render_trend(data: dict, notes: Optional[dict] = None) -> str:
             for cat in display_cats[1:]:
                 c = movers[cat]
                 crows = []
+                cat_rows = (c["rows_applied"] if apply_disputes
+                            else c["rows"])
                 for m in trend.METRICS:
-                    metric_rows(crows, NBSP + m, m, c["rows"][m],
-                                cat=cat)
+                    metric_rows(crows, NBSP + m, m, cat_rows[m],
+                                cat=cat, raw_series=c["rows"][m])
                 cat_notes = notes_list(cat)
                 marker_sup = ("" if not notes_by_cat.get(cat) else
                               " " + marker_html(

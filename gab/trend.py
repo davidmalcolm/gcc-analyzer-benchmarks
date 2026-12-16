@@ -26,6 +26,7 @@ alone.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
@@ -50,6 +51,21 @@ METRIC_GOOD_WHEN_UP = {"TP": True, "FN": False, "FP": False,
                        "recall": True, "precision": True,
                        "accuracy": True}
 
+#: What applying a dispute does to the disputed expectation's
+#: verdict: we side with the analyzer against the suite's label, so
+#: the expectation is re-scored into the "the analyzer was right"
+#: cell.  A property-dispute's finding is real but about a
+#: different property, so it is not a false positive: FP -> TN.
+#: A mislabelled pass expectation hides a flaw the analyzer
+#: found: FP -> TP; a mislabelled fail expectation demands a flaw
+#: that is not there, so silence on it is correct: FN -> TN.
+#: Verdicts not listed here are unchanged by applying the dispute.
+APPLIED_VERDICTS = {
+    ("property-dispute", "FP"): "TN",
+    ("mislabelled", "FP"): "TP",
+    ("mislabelled", "FN"): "TN",
+}
+
 
 def _counts_entry(counts) -> dict:
     return {m: getattr(counts, m.lower() if m in
@@ -65,30 +81,36 @@ def _suite_label(manifest: dict, fallback: str) -> str:
 def _entry(manifest: dict, records, matcher_name: str) -> dict:
     report = scoring.score_variants(records, matcher_name)
     suite = manifest.get("suite") or {}
-    return {
+    adapter = suite.get("adapter") or suite.get("name")
+    # Dispute overlays are per-suite, not per-column, and applying
+    # them is a scoring-time decision: the same overlay is matched
+    # against every column's records, because a dispute's *verdict*
+    # (FP under this compiler, TN under that one) is a property of
+    # the compiler under test -- which is exactly what a revised
+    # overlay re-scoring old runs needs.
+    overlay = disputes.load_overlay(adapter)
+    entry = {
         "hash": suite.get("content_hash"),
-        "adapter": suite.get("adapter") or suite.get("name"),
+        "adapter": adapter,
         "overall": _counts_entry(report.overall),
         "by_category": {cat: _counts_entry(c) for cat, c in
                         report.by_category.items()},
-        # Dispute overlays are per-suite, not per-column; loaded
-        # once in collect() below, using this adapter name.
-        # The records are kept for the disputes matching there.
-        "disputes": _disputes_for(manifest, records, matcher_name),
+        "disputes": _disputes_for(overlay, records),
     }
+    if overlay is not None:
+        entry["applied"] = _applied_for(overlay, records, matcher_name,
+                                        report)
+    return entry
 
 
-def _disputes_for(manifest: dict, records, matcher_name: str) -> dict:
-    """Load and match the disputes overlay for this suite.
+def _disputes_for(overlay, records) -> dict:
+    """Match OVERLAY (or None) against a column's records.
 
     Returns {"n_active": int, "n_stale": int, "warnings": [...],
              "entries": [{test, kind, rationale, ...}, ...]}
     or {"n_active": 0, "n_stale": 0, "warnings": [], "entries": []}
     when there is no overlay.
     """
-    suite = manifest.get("suite") or {}
-    adapter = suite.get("adapter") or suite.get("name")
-    overlay = disputes.load_overlay(adapter)
     if overlay is None:
         return {"n_active": 0, "n_stale": 0, "warnings": [],
                 "entries": []}
@@ -110,6 +132,55 @@ def _disputes_for(manifest: dict, records, matcher_name: str) -> dict:
     }
 
 
+def _applied_for(overlay, records, matcher_name: str, report) -> dict:
+    """The scores with every active dispute applied to this column.
+
+    Each active dispute is re-scored into the "the analyzer was
+    right" cell (APPLIED_VERDICTS).  The raw counts stay in the
+    entry alongside these, so both numbers are always available
+    and neither hides the other.
+    """
+    matcher = scoring.MATCHERS[matcher_name]
+    active = {e.key: e for e in disputes.match(overlay, records).active}
+    overall = replace(report.overall)
+    by_category = {cat: replace(c) for cat, c in
+                   report.by_category.items()}
+    entries = []
+    for rec in records:
+        if rec.get("status") != "ok":
+            continue
+        # The same finding filter as score_variants, so an applied
+        # score can never disagree with a raw one about what the
+        # analyzer reported.
+        findings = [f for f in rec.get("findings") or []
+                    if f.get("analyzer") and not f.get("meta")]
+        cat = rec.get("category") or "(uncategorised)"
+        for exp in rec.get("expectations") or []:
+            key = (rec.get("test_case"), rec.get("variant") or "",
+                   exp.get("id"))
+            d = active.get(key)
+            if d is None:
+                continue
+            verdict = scoring.classify_expectation(exp, findings,
+                                                   matcher)
+            new = APPLIED_VERDICTS.get((d.kind, verdict))
+            if new is None or new == verdict:
+                continue
+            for counts in (overall,
+                           by_category.setdefault(cat, scoring.Counts())):
+                setattr(counts, verdict, getattr(counts, verdict) - 1)
+                setattr(counts, new, getattr(counts, new) + 1)
+            entries.append({
+                "test": d.test, "variant": d.variant, "kind": d.kind,
+                "rationale": d.rationale, "url": d.upstream,
+                "category": cat, "from": verdict, "to": new,
+            })
+    return {"n": len(entries), "entries": entries,
+            "overall": _counts_entry(overall),
+            "by_category": {cat: _counts_entry(c)
+                            for cat, c in by_category.items()}}
+
+
 def collect(run_dirs: Sequence[Path], matcher_name: str) -> dict:
     """Build the trend data model from a series of run directories.
 
@@ -118,13 +189,21 @@ def collect(run_dirs: Sequence[Path], matcher_name: str) -> dict:
                        "hash_mismatch": bool,
                        "missing": [str],
                        "overall": {metric: [value per column]},
+                       "overall_applied": {metric: [value per column]},
+                       "applied": {"groups": [...], "per_column": [int]},
                        "categories": {cat: {"sites": int,
                                            "rows": {metric:
+                                                    [value per column]},
+                                           "rows_applied": {metric:
                                                     [value per column]}}}}}}
 
     Every per-column list is aligned with "columns": a suite or
     category absent from a column holds None there, so renderers can
-    rely on index arithmetic and show an explicit gap.
+    rely on index arithmetic and show an explicit gap.  The
+    "*_applied" series carry the scores with disputes applied
+    (identical to the raw series wherever no dispute applied), so
+    --apply-disputes is purely a rendering choice and the two
+    numbers can never disagree between output formats.
     """
     columns: List[dict] = []
     per_col: List[Dict[str, dict]] = []
@@ -173,23 +252,67 @@ def collect(run_dirs: Sequence[Path], matcher_name: str) -> dict:
         entries = [col[name] for col in per_col]
         hashes = [e["hash"] for e in entries]
 
-        # Union of categories, each aligned across all columns.
+        # Union of categories, each aligned across all columns, in
+        # two parallel series: the suite's own scoring ("rows") and
+        # the same scoring with disputes applied ("rows_applied")
+        # -- equal to the raw rows wherever no dispute applied.
         cats: Dict[str, Dict[str, list]] = {}
         sites: Dict[str, int] = {}
         for e in entries:
-            for cat, row in e["by_category"].items():
-                cats.setdefault(cat, {m: [] for m in METRICS})
+            for cat in e["by_category"]:
+                cats.setdefault(cat, {"rows": {m: [] for m in METRICS},
+                                      "rows_applied":
+                                          {m: [] for m in METRICS}})
         for e in entries:
-            for cat, rows in cats.items():
+            applied = e.get("applied")
+            for cat, c in cats.items():
                 row = e["by_category"].get(cat)
+                arow = (applied["by_category"].get(cat)
+                        if applied else None)
                 for m in METRICS:
-                    rows[m].append(None if row is None else row[m])
+                    raw = None if row is None else row[m]
+                    c["rows"][m].append(raw)
+                    if applied and arow is not None:
+                        c["rows_applied"][m].append(arow[m])
+                    else:
+                        c["rows_applied"][m].append(raw)
                 if row is not None:
                     sites[cat] = (row["TP"] or 0) + (row["FN"] or 0)
 
         categories = {}
-        for cat, rows in cats.items():
-            categories[cat] = {"sites": sites.get(cat, 0), "rows": rows}
+        for cat, c in cats.items():
+            categories[cat] = {"sites": sites.get(cat, 0), **c}
+
+        overall_applied = {m: [] for m in METRICS}
+        for e in entries:
+            applied = e.get("applied")
+            for m in METRICS:
+                if applied:
+                    overall_applied[m].append(applied["overall"][m])
+                else:
+                    overall_applied[m].append(e["overall"].get(m))
+
+        # Applied disputes grouped for the footnotes: one group per
+        # distinct (category, rationale, reclassification), with the
+        # columns it was applied in -- Juliet's 130 seeded entries
+        # collapse into a handful of readable notes this way.
+        groups: Dict[tuple, dict] = {}
+        per_column = []
+        for i, e in enumerate(entries):
+            applied = e.get("applied") or {}
+            per_column.append(applied.get("n", 0))
+            for d in applied.get("entries") or []:
+                gk = (d["category"], d["rationale"], d["kind"],
+                      d["url"], d["from"], d["to"])
+                g = groups.setdefault(gk, {
+                    "category": d["category"], "kind": d["kind"],
+                    "rationale": d["rationale"], "url": d["url"],
+                    "from": d["from"], "to": d["to"],
+                    "tests": [], "columns": []})
+                if d["test"] not in g["tests"]:
+                    g["tests"].append(d["test"])
+                if i not in g["columns"]:
+                    g["columns"].append(i)
 
         out["suites"][name] = {
             "hashes": hashes,
@@ -199,18 +322,42 @@ def collect(run_dirs: Sequence[Path], matcher_name: str) -> dict:
             "missing": missing,
             "overall": {m: [e["overall"].get(m) for e in entries]
                         for m in METRICS},
+            "overall_applied": overall_applied,
+            "applied": {"groups": list(groups.values()),
+                        "per_column": per_column},
             "categories": categories,
         }
     return out
 
 
-def moved(category: dict) -> bool:
-    """Did any count change anywhere in this category's series?"""
+def moved(category: dict, applied: bool = False) -> bool:
+    """Did any count change anywhere in this category's series?
+
+    With APPLIED, the question is asked of the dispute-adjusted
+    rows -- what the table shows under --apply-disputes.
+    """
+    rows = category["rows_applied"] if applied else category["rows"]
     for m in ("TP", "FN", "FP"):
-        vals = [v for v in category["rows"][m] if v is not None]
+        vals = [v for v in rows[m] if v is not None]
         if len(set(vals)) > 1:
             return True
     return False
+
+
+def col_runs(labels: Sequence[str], indices: Sequence[int]) -> str:
+    """The labels of INDICES compressed to contiguous runs.
+
+    "gcc12–gcc17" rather than six separate names, so a dispute
+    applied across many columns reads as one range.
+    """
+    runs = []
+    for i in sorted(indices):
+        if runs and i == runs[-1][1] + 1:
+            runs[-1][1] = i
+        else:
+            runs.append([i, i])
+    return ", ".join(labels[a] if a == b else f"{labels[a]}–{labels[b]}"
+                     for a, b in runs)
 
 
 # -- text rendering ------------------------------------------------------
@@ -233,7 +380,8 @@ def _fmt_delta(metric: str, prev, cur) -> str:
     return f" ({d:+d})"
 
 
-def render_text(data: dict, notes: Optional[dict] = None) -> str:
+def render_text(data: dict, notes: Optional[dict] = None,
+                apply_disputes: bool = False) -> str:
     """Markdown-ish tables with signed deltas in parentheses."""
     out = []
     labels = [c["label"] for c in data["columns"]]
@@ -250,13 +398,25 @@ def render_text(data: dict, notes: Optional[dict] = None) -> str:
         out.append("")
         d = s.get("disputes") or {}
         if d.get("n_active"):
-            out.append(f"  !! {d['n_active']} disputed expectation(s)"
-                       " -- still counted above; disagreements about"
-                       " ground truth, recorded on the side")
+            if apply_disputes:
+                out.append(f"  !! {d['n_active']} disputed expectation(s)"
+                           " -- applied above; the suite's own numbers"
+                           " are what a run without --apply-disputes"
+                           " shows")
+            else:
+                out.append(f"  !! {d['n_active']} disputed expectation(s)"
+                           " -- still counted above; disagreements about"
+                           " ground truth, recorded on the side")
             for e in d.get("entries") or []:
                 out.append(f"     - {e.get('test')}:"
                            f" {e.get('kind')}:"
                            f" {(e.get('rationale') or '')[:100]}")
+            if apply_disputes:
+                for g in (s.get("applied") or {}).get("groups") or []:
+                    out.append(f"     - applied in "
+                               f"{col_runs(labels, g['columns'])}: "
+                               f"{len(g['tests'])} test(s) re-scored "
+                               f"{g['from']} -> {g['to']}")
             out.append("")
         header = "| category | " + " | ".join(labels) + " |"
         out.append(header)
@@ -271,11 +431,12 @@ def render_text(data: dict, notes: Optional[dict] = None) -> str:
                 cells.append(cell)
             out.append(f"|{indent}{label} | " + " | ".join(cells) + " |")
 
+        overall = s["overall_applied"] if apply_disputes else s["overall"]
         out.append(f"| **Overall** | |" + " |" * (len(labels) - 1))
         for m in METRICS:
-            row(m, m, s["overall"][m])
+            row(m, m, overall[m])
         movers = {cat: c for cat, c in s["categories"].items()
-                  if moved(c)}
+                  if moved(c, apply_disputes)}
         static = len(s["categories"]) - len(movers)
         if len(s["categories"]) == 1:
             # A single category is the suite: the Overall block above
@@ -287,8 +448,10 @@ def render_text(data: dict, notes: Optional[dict] = None) -> str:
         for cat, c in movers.items():
             out.append(f"| **{cat}** ({c['sites']} flaw sites) | |"
                        + " |" * (len(labels) - 1))
+            cat_rows = (c["rows_applied"] if apply_disputes
+                        else c["rows"])
             for m in METRICS:
-                row(m, m, c["rows"][m])
+                row(m, m, cat_rows[m])
         out.append("")
         if static:
             out.append(f"({static} categories never moved; omitted)")

@@ -14,6 +14,7 @@ from gab import trend
 from tests.fixtures import (STUB_COMPILER, make_config,
                             make_synthetic_suite, write_stub_compiler)
 from tests.test_cli import CLITestCase, run_cli
+from tests.test_disputes import write_overlay
 
 
 def write_augmented_stub(directory: Path) -> Path:
@@ -275,3 +276,127 @@ class TestNotes(TrendTestCase):
                                   "--notes", str(nf))
         self.assertEqual(code, 0)
         self.assertIn("not an adjacent pair", out)
+
+
+class TrendApplyDisputesTestCase(CLITestCase):
+    """--apply-disputes: the FP on clean-noisy.c disputed, so the
+    applied tables re-score it FP -> TN and a footnote marks the
+    first column where that changed a number.
+
+    Both runs report the finding (it is in the source marker), so
+    the dispute applies in both columns; run2 additionally finds
+    miss-silent.c, so the null category still moves.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.compiler2 = write_augmented_stub(cls.tmp)
+        (cls.tmp / "cfg-apply").mkdir(exist_ok=True)
+        cls.config2 = make_config(cls.tmp / "cfg-apply", cls.suite_root,
+                                  cls.compiler2,
+                                  {"stub-noisy": {
+                                      "cc": str(cls.compiler2),
+                                      "description": "noisy stub"}})
+        cls.run1 = cls.tmp / "apply-run1"
+        cls.run2 = cls.tmp / "apply-run2"
+        for cfg, tc, out in ((cls.config, "stub", cls.run1),
+                             (cls.config2, "stub-noisy", cls.run2)):
+            run_cli("--config", str(cfg), "run", "-t", tc,
+                    "-s", "synthetic", "-o", str(out), "--force", "-q")
+
+        # Derive the dispute from what the run actually recorded:
+        # the pass expectation on clean-noisy.c, whose finding is
+        # the FP in every column.
+        records = [json.loads(l) for l in
+                   (cls.run1 / "results.jsonl").read_text().splitlines()
+                   if l]
+        rec = next(r for r in records
+                   if r["test_case"] == "clean-noisy")
+        exp = rec["expectations"][0]
+        cls.overlay_dir = cls.tmp / "overlays-apply"
+        write_overlay(cls.overlay_dir, "synthetic", [{
+            "test": "clean-noisy",
+            "variant": rec["variant"] or None,
+            "expectation": exp["id"],
+            "kind": "property-dispute",
+            "rationale": "the finding is about a different property",
+        }])
+
+    def trend(self, *args):
+        with mock.patch.dict(
+                "os.environ",
+                {"GAB_DISPUTES_DIR": str(self.overlay_dir)}):
+            return run_cli("--config", str(self.config), "trend", *args)
+
+    def test_default_annotates_only(self):
+        code, out, err = self.trend(str(self.run1), str(self.run2))
+        self.assertEqual(code, 0, err)
+        # The suite's own number: the FP is still counted.
+        self.assertIn("|  FP | 1 | 1 |", out)
+        self.assertIn("still counted above", out)
+        self.assertNotIn("applied above", out)
+
+    def test_applied_text_re_scores_the_fp(self):
+        code, out, err = self.trend("--apply-disputes",
+                                    str(self.run1), str(self.run2))
+        self.assertEqual(code, 0, err)
+        # FP row: zero everywhere, in the Overall block and in the
+        # (moved) null category block alike.
+        self.assertIn("|  FP | 0 | 0 |", out)
+        self.assertNotIn("|  FP | 1 | 1 |", out)
+        # The banner says what happened and where.
+        self.assertIn("applied above", out)
+        self.assertIn("applied in stub–stub-noisy: 1 test(s)"
+                      " re-scored FP -> TN", out)
+        # Precision follows the adjusted counts, not the raw ones.
+        precision = [l for l in out.splitlines()
+                     if l.startswith("|  precision")][0]
+        self.assertIn("100.0%", precision)
+
+    def test_applied_html_marks_the_first_column(self):
+        code, out, err = self.trend("--format", "html",
+                                    "--apply-disputes",
+                                    str(self.run1), str(self.run2))
+        self.assertEqual(code, 0, err)
+        self.assert_valid_html(out)
+        # The top of the page says, prominently, that these are not
+        # the suite's own numbers.
+        self.assertIn("Disputes applied", out)
+        self.assertIn("(--apply-disputes)", out)
+        # One footnote for the one dispute group, stating the range.
+        self.assertEqual(out.count("<li id=\"trend-synthetic-note-"),
+                         1)
+        self.assertIn("re-scored FP → TN", out)
+        self.assertIn("stub–stub-noisy", out)
+        # Its marker is linked from the count cells it moved (the
+        # Overall FP cell and the null category's FP cell), both in
+        # the first column only -- plus the category summary preview.
+        self.assertEqual(out.count("href=\"#trend-synthetic-note-1\""), 3)
+
+    def test_annotate_mode_html_is_unchanged(self):
+        code, out, err = self.trend("--format", "html",
+                                    str(self.run1), str(self.run2))
+        self.assertEqual(code, 0, err)
+        self.assert_valid_html(out)
+        self.assertIn("still counted above", out)
+        self.assertNotIn("trend-synthetic-note-", out)
+        self.assertNotIn("Disputes applied", out)
+
+    def test_json_carries_both_series(self):
+        code, out, _ = self.trend("--json", str(self.run1),
+                                  str(self.run2))
+        self.assertEqual(code, 0)
+        s = json.loads(out)["suites"]["synthetic"]
+        # The suite's own numbers and the applied ones, side by side.
+        self.assertEqual(s["overall"]["FP"], [1, 1])
+        self.assertEqual(s["overall_applied"]["FP"], [0, 0])
+        self.assertEqual(s["overall_applied"]["precision"], [1.0, 1.0])
+        self.assertEqual(s["applied"]["per_column"], [1, 1])
+        groups = s["applied"]["groups"]
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(groups[0]["from"], "FP")
+        self.assertEqual(groups[0]["to"], "TN")
+        self.assertEqual(groups[0]["tests"], ["clean-noisy"])
+        self.assertEqual(groups[0]["columns"], [0, 1])
+        self.assertEqual(groups[0]["category"], "null")

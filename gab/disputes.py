@@ -14,12 +14,16 @@ it cannot silently change a number.  This module implements the
   get revised.  Scoring-time application is what lets a revised
   overlay re-score old runs, which the trend series needs.
 
-* **Annotate only.**  `gab score` prints the suite's own number with
-  an `N disputed` banner; nothing is excluded, no confusion-matrix
-  cell moves.  Applying disputes to the scores is deliberately not
-  implemented yet (TODO.md's "suggested first step"), because the
-  semantics -- interaction with the macro-average, CASTLE Score, diff
-  exit codes -- is where the complexity lives.
+* **Annotate only, unless asked.**  `gab score` prints the suite's
+  own number with an `N disputed` banner; nothing is excluded, no
+  confusion-matrix cell moves.  `gab trend --apply-disputes` is
+  where application lives: it re-scores each disputed expectation
+  into the "the analyzer was right" cell (see trend.APPLIED_VERDICTS)
+  and footnotes the first column where that changed a number, so
+  the suite's own numbers are never more than one flag away.
+  Applying to `gab score`'s own headline numbers -- with the
+  macro-average, CASTLE Score and diff exit-code interactions --
+  is deliberately still unimplemented.
 
 * **One overlay file per suite adapter, committed to this repo**
   (gab/data/disputes/<adapter>.json), so it is reviewable, hashable
@@ -308,9 +312,13 @@ def verdicts_for(overlay: Overlay, records: Sequence[dict],
     for r in records:
         if r.get("status") != "ok":
             continue
+        # The same finding filter as scoring.score_variants, so a
+        # dispute's verdict here can never disagree with the cell
+        # the score actually counted it in.
+        findings = [f for f in r.get("findings") or []
+                    if f.get("analyzer") and not f.get("meta")]
         for e in r.get("expectations") or []:
             key = (r.get("test_case"), r.get("variant") or "", e.get("id"))
             if key in active_keys:
-                out[key] = classify_expectation(e, r.get("findings") or [],
-                                                matcher)
+                out[key] = classify_expectation(e, findings, matcher)
     return out

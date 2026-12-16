@@ -195,6 +195,11 @@ def cmd_trend(args) -> int:
     `gab score` apply per column, plus one of the trend's own: the
     deltas are only meaningful when the suite content is identical,
     which each suite's block states (and warns about).
+
+    --apply-disputes re-scores each disputed expectation into the
+    "the analyzer was right" cell; the annotate-only default and the
+    --json output (which carries both series) never lose the suite's
+    own numbers.
     """
     try:
         data = trend.collect([Path(expand(d)) for d in args.run_dirs],
@@ -231,10 +236,13 @@ def cmd_trend(args) -> int:
         json.dump(out, sys.stdout, indent=2, sort_keys=True)
         print()
         return 0
+    applied = getattr(args, "apply_disputes", False)
     if args.format == "html":
-        print(htmlout.render_trend(data, notes), end="")
+        print(htmlout.render_trend(data, notes,
+                                   apply_disputes=applied), end="")
         return 0
-    print(trend.render_text(data, notes), end="")
+    print(trend.render_text(data, notes, apply_disputes=applied),
+          end="")
     return 0
 
 
@@ -1533,6 +1541,13 @@ def build_parser() -> argparse.ArgumentParser:
                         "with optional drill-down report files "
                         "(scratch; annotate-only; format described "
                         "in TREND-NOTES.md)")
+    s.add_argument("--apply-disputes", action="store_true",
+                   help="score each column with disputed expectations "
+                        "applied: each is re-scored into the 'the "
+                        "analyzer was right' cell, with a footnote "
+                        "marking the first column where that changed "
+                        "a number (default: annotate only, never "
+                        "adjust; --json always carries both series)")
     s.set_defaults(func=cmd_trend)
 
     s = sub.add_parser("run", parents=[common], help="run a suite under a compiler")

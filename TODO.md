@@ -147,8 +147,14 @@ Open decisions
     that moved because GCC did.  Without it, scoring-time disputes are
     reproducible in principle and untraceable in practice.
   - **Annotate by default, apply only on request.**  `score` prints the
-    suite's number with an `N disputed` banner; `--apply-disputes`
-    prints both numbers side by side, never just the flattering one.
+    suite's number with an `N disputed` banner; `gab trend
+    --apply-disputes` re-scores each disputed expectation into the
+    "the analyzer was right" cell, footnoting the first column where
+    that changed a number, and always keeps the suite's own numbers
+    one flag away (the JSON carries both series).  `score`'s own
+    headline numbers stay annotate-only for now -- applying there
+    has to answer the macro-average, CASTLE Score and diff
+    exit-code interactions first.
   - **A caveat in the output whenever any dispute is active**, so we
     are reminded without having to go looking.  Reuse the existing
     mechanism rather than inventing one: `diff.py` already has
