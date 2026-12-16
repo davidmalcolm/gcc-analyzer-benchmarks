@@ -1,6 +1,6 @@
 {
  "version": 1,
- "notes": "Benchmark failures attributed to causes, keyed by Bugzilla; see gab/bugmap.py for the semantics (annotate-only: nothing here changes a score) and the field-ownership rules. Seeded 2026-12-16 from: the dependency tree of bug 129556 (pasted by hand -- Bugzilla is behind Anubis, so ids and summaries here are a readability cache, not a sync), the overnight juliet FN triage (runs/trends-2026-12-14/analysis/juliet-fn-triage-2026-12-15.md and its section reports), the ITC cluster analysis (~/notes/gcc-static-analyzer/trunk-regressions-2026-12/), and the 2026-12-16 design discussion. Tracker bugs appear only when referenced by an entry or carrying benchmark-side knowledge; BZ owns all hierarchy.",
+ "notes": "Benchmark failures attributed to causes, keyed by Bugzilla; see gab/bugmap.py for the semantics (annotate-only: nothing here changes a score) and the field-ownership rules. Seeded 2026-12-16 from: the dependency tree of bug 129556 (pasted by hand -- Bugzilla is behind Anubis, so ids and summaries here are a readability cache, not a sync), the overnight juliet FN triage (runs/trends-2026-12-14/analysis/juliet-fn-triage-2026-12-15.md and its section reports), the ITC cluster analysis (~/notes/gcc-static-analyzer/trunk-regressions-2026-12/), and the 2026-12-16 design discussion. Tracker bugs appear only when referenced by an entry or carrying benchmark-side knowledge; BZ owns all hierarchy. Overnight residual triage 2026-12-16 (six read-only agents over the 667 unattributed ITC failures plus the 15 juliet residuals): see runs/trends-2026-12-14/analysis/itc-residual-triage-2026-12-16.md and its section reports. Entries marked disposition wontfile record decisions, not bugs; extensions to the filed entries 129579/108432/128965 and the constant-condition-checker draft are flagged for review.",
  "entries": [
   {
    "id": 129005,
@@ -16,21 +16,37 @@
    "affects": [
     {
      "suite": "juliet-smoke",
-     "match": {"categories": ["Stack Based Buffer Overflow", "Buffer Overread", "Buffer Underwrite", "Buffer Underread"]},
+     "match": {
+      "categories": [
+       "Stack Based Buffer Overflow",
+       "Buffer Overread",
+       "Buffer Underwrite",
+       "Buffer Underread"
+      ]
+     },
      "outcome": "FN",
      "rationale": "connect_socket subfamilies: recv() seeds no taint (sm-taint.cc only models fread) and atoi severs arg-to-return propagation (kf.cc:1485), so the index is unknown-but-untainted and no -Wanalyzer-tainted-* can fire.",
      "expect": "fix turns up to 32 FN into TP via the existing, on-by-default -Wanalyzer-tainted-array-index"
     },
     {
      "suite": "juliet-smoke",
-     "match": {"categories": ["Uncontrolled Memory Allocation"]},
+     "match": {
+      "categories": [
+       "Uncontrolled Memory Allocation"
+      ]
+     },
      "outcome": "FN",
      "rationale": "check_dynamic_size_for_taint (sm-taint.cc:1719-1754) is tagged CWE-789 and would fire, but the recv->strtoul chain seeds and propagates nothing.",
      "expect": "fix (plus strtoul arg-to-return propagation) turns 8 FN into TP"
     },
     {
      "suite": "juliet-smoke",
-     "match": {"categories": ["Signed to Unsigned Conversion Error", "Unexpected Sign Extension"]},
+     "match": {
+      "categories": [
+       "Signed to Unsigned Conversion Error",
+       "Unexpected Sign Extension"
+      ]
+     },
      "outcome": "FN",
      "role": "taint is necessary but not sufficient",
      "rationale": "tainted-allocation-size would fire on the malloc once taint arrives, but only if the negative-value/conversion reasoning also holds; the SHRT_MIN/SHRT_MAX clamp would likely sanitize taint to has_lb anyway.",
@@ -38,7 +54,11 @@
     },
     {
      "suite": "juliet-smoke",
-     "match": {"categories": ["Divide by Zero"]},
+     "match": {
+      "categories": [
+       "Divide by Zero"
+      ]
+     },
      "outcome": "FN",
      "role": "blocked independently of the taint chain",
      "rationale": "Juliet's divisors are float; check_for_tainted_divisor explicitly bails on non-integral types (sm-taint.cc:1476) and -Wanalyzer-div-by-zero only fires on provably-zero divisors, so the ITC integer-divisor hits and these misses are consistent.",
@@ -46,7 +66,11 @@
     },
     {
      "suite": "juliet-smoke",
-     "match": {"categories": ["Integer Overflow to Buffer Overflow"]},
+     "match": {
+      "categories": [
+       "Integer Overflow to Buffer Overflow"
+      ]
+     },
      "outcome": "FN",
      "role": "blocked independently of the taint chain",
      "rationale": "malloc of an unknown size yields a heap region with unknown extents, so the write loop cannot be proven OOB; also untriggerable on the LP64 target as written (no wraparound in data * sizeof(int); NULL-malloc exits).",
@@ -54,7 +78,13 @@
     },
     {
      "suite": "juliet-smoke",
-     "match": {"categories": ["OS Command Injection", "Uncontrolled Format String", "Reachable Assertion"]},
+     "match": {
+      "categories": [
+       "OS Command Injection",
+       "Uncontrolled Format String",
+       "Reachable Assertion"
+      ]
+     },
      "outcome": "FN",
      "role": "necessary but not sufficient",
      "rationale": "taint would reach the sinks, but no sink checkers exist (exec-args, format-string, assert-condition); see the taint-sink-checks drafts below.",
@@ -69,7 +99,11 @@
    "affects": [
     {
      "suite": "juliet-smoke",
-     "match": {"categories": ["Uncontrolled Format String"]},
+     "match": {
+      "categories": [
+       "Uncontrolled Format String"
+      ]
+     },
      "outcome": "FN",
      "role": "possible prerequisite for the tainted-format-string sink check; read this bug before drafting it, so the new RFE cites it as a dependency rather than duplicating it",
      "rationale": "fprintf(stdout, data) with tainted data vs the good fprintf(stdout, \"%s\\n\", data): discriminating needs a taint-sensitive format-string check, which in turn benefits from printf-style kf modeling.",
@@ -84,25 +118,92 @@
    "affects": [
     {
      "suite": "juliet-smoke",
-     "match": {"categories": ["Heap Based Buffer Overflow"]},
+     "match": {
+      "categories": [
+       "Heap Based Buffer Overflow"
+      ]
+     },
      "outcome": "FN",
      "rationale": "-Wanalyzer-allocation-size fires at the malloc (delta -8/-9 from the sink, stable since gcc13) but no OOB is proven at the loop write despite constant extents.",
      "expect": "fix credits up to 6 FN at the sink; alternatively the allocation-size-alt-site convention entry credits them without analyzer work"
     },
     {
      "suite": "juliet-smoke",
-     "match": {"categories": ["Buffer Over-read"]},
+     "match": {
+      "categories": [
+       "Buffer Over-read"
+      ]
+     },
      "outcome": "FN",
      "rationale": "two compounding gaps: strlen-after-memset is not folded (kf.cc:2220) and loop-induction OOB is unprovable even with literal bounds.",
      "expect": "fix plus strlen folding turns up to 6 FN into TP"
     },
     {
      "suite": "sard-89",
-     "match": {"categories": ["(uncategorised)"]},
+     "match": {
+      "categories": [
+       "(uncategorised)"
+      ]
+     },
      "outcome": "FN",
      "role": "coarse match: this suite has one category, so the covered count spans all 347 FNs, of which ~312 are this cause",
      "rationale": "the suite's recall ceiling (60.3%): ~312 of 347 FNs are loop-carried writes (buf[loop_counter] = 'A' in for/while/do-while) where the OOB state only materializes after enough iterations -- the analyzer does not widen or summarize loop trip counts. The mechanism RFE is 109252 (make use of existing GCC loop analysis); this entry is the detection ask. The remaining ~35 FNs (intra-struct field overflows, fgets through FILE*, uninitialized or argv-tainted indices, shmat buffers) stay unattributed.",
      "expect": "loop widening/summarization turns the ~312 loop-carried FNs into TPs; recall approaches 100% minus the ~35 residual shapes"
+    },
+    {
+     "suite": "itc",
+     "outcome": "FN",
+     "match": {
+      "expectations": [
+       {
+        "test": "199291-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:570"
+       },
+       {
+        "test": "199291-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:588"
+       },
+       {
+        "test": "199291-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:613"
+       },
+       {
+        "test": "199291-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:631"
+       },
+       {
+        "test": "199315-v1.0.0",
+        "expectation": "CWE-124:fail@underrun_st.c:93"
+       },
+       {
+        "test": "199315-v1.0.0",
+        "expectation": "CWE-124:fail@underrun_st.c:109"
+       },
+       {
+        "test": "199315-v1.0.0",
+        "expectation": "CWE-124:fail@underrun_st.c:124"
+       },
+       {
+        "test": "199315-v1.0.0",
+        "expectation": "CWE-124:fail@underrun_st.c:140"
+       },
+       {
+        "test": "199315-v1.0.0",
+        "expectation": "CWE-124:fail@underrun_st.c:155"
+       },
+       {
+        "test": "199315-v1.0.0",
+        "expectation": "CWE-124:fail@underrun_st.c:172"
+       },
+       {
+        "test": "199315-v1.0.0",
+        "expectation": "CWE-124:fail@underrun_st.c:190"
+       }
+      ]
+     },
+     "role": "the loop-carried-write ceiling in ITC's static-memory tests, verbatim the sard-89 shape",
+     "rationale": "overrun_st_041-044 write buf[i]/pbuf[i][j]/*p one iteration past the end; underrun_st_007-013 walk i down to -1 through for/while loops over local AND file-scope buffers. Constant direct-index forms in the same files ARE detected, isolating loop trip-count reasoning as the sole gap.",
+     "expect": "loop widening/summarization turns these 11 FN into TP"
     }
    ]
   },
@@ -113,7 +214,29 @@
    "affects": [
     {
      "suite": "juliet-smoke",
-     "match": {"tests": ["CWE122_Heap_Based_Buffer_Overflow__CWE131_loop_05", "CWE122_Heap_Based_Buffer_Overflow__CWE131_loop_07", "CWE126_Buffer_Overread__char_alloca_loop_05", "CWE126_Buffer_Overread__char_alloca_loop_07", "CWE127_Buffer_Underread__char_alloca_cpy_05", "CWE127_Buffer_Underread__char_alloca_cpy_07", "CWE401_Memory_Leak__char_calloc_05", "CWE415_Double_Free__malloc_free_char_05", "CWE457_Use_of_Uninitialized_Variable__char_pointer_05", "CWE588_Attempt_to_Access_Child_of_Non_Structure_Pointer__struct_05", "CWE588_Attempt_to_Access_Child_of_Non_Structure_Pointer__struct_07", "CWE690_NULL_Deref_From_Return__char_calloc_05", "CWE690_NULL_Deref_From_Return__char_calloc_07", "CWE761_Free_Pointer_Not_at_Start_of_Buffer__char_connect_socket_05", "CWE761_Free_Pointer_Not_at_Start_of_Buffer__char_connect_socket_07", "CWE773_Missing_Reference_to_Active_File_Descriptor_or_Handle__fopen_05", "CWE773_Missing_Reference_to_Active_File_Descriptor_or_Handle__fopen_07", "CWE775_Missing_Release_of_File_Descriptor_or_Handle__fopen_no_close_05", "CWE775_Missing_Release_of_File_Descriptor_or_Handle__fopen_no_close_07"]},
+     "match": {
+      "tests": [
+       "CWE122_Heap_Based_Buffer_Overflow__CWE131_loop_05",
+       "CWE122_Heap_Based_Buffer_Overflow__CWE131_loop_07",
+       "CWE126_Buffer_Overread__char_alloca_loop_05",
+       "CWE126_Buffer_Overread__char_alloca_loop_07",
+       "CWE127_Buffer_Underread__char_alloca_cpy_05",
+       "CWE127_Buffer_Underread__char_alloca_cpy_07",
+       "CWE401_Memory_Leak__char_calloc_05",
+       "CWE415_Double_Free__malloc_free_char_05",
+       "CWE457_Use_of_Uninitialized_Variable__char_pointer_05",
+       "CWE588_Attempt_to_Access_Child_of_Non_Structure_Pointer__struct_05",
+       "CWE588_Attempt_to_Access_Child_of_Non_Structure_Pointer__struct_07",
+       "CWE690_NULL_Deref_From_Return__char_calloc_05",
+       "CWE690_NULL_Deref_From_Return__char_calloc_07",
+       "CWE761_Free_Pointer_Not_at_Start_of_Buffer__char_connect_socket_05",
+       "CWE761_Free_Pointer_Not_at_Start_of_Buffer__char_connect_socket_07",
+       "CWE773_Missing_Reference_to_Active_File_Descriptor_or_Handle__fopen_05",
+       "CWE773_Missing_Reference_to_Active_File_Descriptor_or_Handle__fopen_07",
+       "CWE775_Missing_Release_of_File_Descriptor_or_Handle__fopen_no_close_05",
+       "CWE775_Missing_Release_of_File_Descriptor_or_Handle__fopen_no_close_07"
+      ]
+     },
      "outcome": "FP",
      "rationale": "the 19 non-disputed juliet-smoke FNs (all _05/_07 static-guard variants): the statics read as unknown on function-rooted paths, so dead branches are explored and warnings fire on the good code.",
      "expect": "fix removes all 19 FP and the 6 phantom TPs it manufactures in Heap Based Buffer Overflow / Buffer Over-read / Non-Struct Pointer (variants 05/07); scores honestly worsen"
@@ -127,7 +250,11 @@
    "affects": [
     {
      "suite": "juliet-smoke",
-     "match": {"categories": ["Free Pointer not at Start of Buffer"]},
+     "match": {
+      "categories": [
+       "Free Pointer not at Start of Buffer"
+      ]
+     },
      "outcome": "FN",
      "rationale": "free(interior) is silently accepted; second symptom found by the FN triage: the unrecognized interior free makes the base allocation \"leak\" (a spurious malloc-leak at delta +10 on the 05/07 FN variants) -- worth folding into this RFE.",
      "expect": "the new check turns 6 FN into TP; recognizing the interior free also removes the spurious base-pointer leaks"
@@ -141,10 +268,34 @@
    "affects": [
     {
      "suite": "svcomp",
-     "match": {"categories": ["valid-memsafety", "valid-memcleanup"]},
+     "match": {
+      "categories": [
+       "valid-memsafety",
+       "valid-memcleanup"
+      ]
+     },
      "outcome": "FN",
      "rationale": "exit-leak-shaped FNs dominate the recall ceiling: memtrack recall 78.9% (59+45 of 138 FNs exit-leak-shaped), memcleanup recall 5.9% (127/135); quantification in ~/notes/gcc-static-analyzer/bug128965-memtrack-notes.txt.",
      "expect": "the option (or a scoring policy for it) turns those exit-leak FNs into TPs; recall roughly doubles for memtrack and quintuples for memcleanup"
+    },
+    {
+     "suite": "itc",
+     "outcome": "FN",
+     "match": {
+      "expectations": [
+       {
+        "test": "199285-v1.0.0",
+        "expectation": "CWE-401:fail@memory_leak.c:203"
+       },
+       {
+        "test": "199285-v1.0.0",
+        "expectation": "CWE-401:fail@memory_leak.c:486"
+       }
+      ]
+     },
+     "role": "ITC's never-freed globals: leaks that materialize only at program exit",
+     "rationale": "vptr is freed only under a condition func_001 never returns; gbl_doubleptr's free block is pre-goto dead. GCC reports sibling mid-program leaks but not these.",
+     "expect": "the exit-leak option turns these 2 FN into TP"
     }
    ]
   },
@@ -155,7 +306,11 @@
    "affects": [
     {
      "suite": "itc",
-     "match": {"tests": ["199316-v1.0.0"]},
+     "match": {
+      "tests": [
+       "199316-v1.0.0"
+      ]
+     },
      "outcome": "FP",
      "rationale": "trunk emits 'stack-based buffer over-read' twice at underrun_st.c:58 -- a CWE-124 pass line reading buf[0] via p = &buf[1], which is in bounds; never reported by gcc10-16; part of the duplicated-emission pattern.",
      "expect": "fix removes 1 FP (2 emissions) at that site"
@@ -169,21 +324,117 @@
    "affects": [
     {
      "suite": "itc",
-     "match": {"expectations": [
-      {"test": "199233-v1.0.0", "expectation": "CWE-122:fail@buffer_overrun_dynamic.c:93"},
-      {"test": "199233-v1.0.0", "expectation": "CWE-122:fail@buffer_overrun_dynamic.c:111"},
-      {"test": "199233-v1.0.0", "expectation": "CWE-122:fail@buffer_overrun_dynamic.c:129"},
-      {"test": "199233-v1.0.0", "expectation": "CWE-122:fail@buffer_overrun_dynamic.c:421"},
-      {"test": "199235-v1.0.0", "expectation": "CWE-124:fail@buffer_underrun_dynamic.c:426"},
-      {"test": "199235-v1.0.0", "expectation": "CWE-124:fail@buffer_underrun_dynamic.c:518"},
-      {"test": "199235-v1.0.0", "expectation": "CWE-124:fail@buffer_underrun_dynamic.c:620"},
-      {"test": "199235-v1.0.0", "expectation": "CWE-124:fail@buffer_underrun_dynamic.c:623"},
-      {"test": "199235-v1.0.0", "expectation": "CWE-476:fail@buffer_underrun_dynamic.c:518"}
-     ]},
+     "match": {
+      "expectations": [
+       {
+        "test": "199233-v1.0.0",
+        "expectation": "CWE-122:fail@buffer_overrun_dynamic.c:93"
+       },
+       {
+        "test": "199233-v1.0.0",
+        "expectation": "CWE-122:fail@buffer_overrun_dynamic.c:111"
+       },
+       {
+        "test": "199233-v1.0.0",
+        "expectation": "CWE-122:fail@buffer_overrun_dynamic.c:129"
+       },
+       {
+        "test": "199233-v1.0.0",
+        "expectation": "CWE-122:fail@buffer_overrun_dynamic.c:421"
+       },
+       {
+        "test": "199235-v1.0.0",
+        "expectation": "CWE-124:fail@buffer_underrun_dynamic.c:426"
+       },
+       {
+        "test": "199235-v1.0.0",
+        "expectation": "CWE-124:fail@buffer_underrun_dynamic.c:518"
+       },
+       {
+        "test": "199235-v1.0.0",
+        "expectation": "CWE-124:fail@buffer_underrun_dynamic.c:620"
+       },
+       {
+        "test": "199235-v1.0.0",
+        "expectation": "CWE-124:fail@buffer_underrun_dynamic.c:623"
+       },
+       {
+        "test": "199235-v1.0.0",
+        "expectation": "CWE-476:fail@buffer_underrun_dynamic.c:518"
+       }
+      ]
+     },
      "outcome": "FN",
      "role": "expectation-level match: exactly the nine sites the regression lost, so per-site claims stay honest -- the tests' other FNs are never-detected sites this bug does not explain. The same sites were also FN in gcc10-12 because the analyzer then emitted almost nothing on this suite; active there means never-detected, not 129579-caused.",
      "rationale": "trunk's state merging at loop back-edges got weaker/more lossy for concrete stores; -fno-analyzer-state-merge restores the warnings.",
      "expect": "fix restores the loop-based OOB detections at those nine sites"
+    },
+    {
+     "suite": "itc",
+     "match": {
+      "expectations": [
+       {
+        "test": "199233-v1.0.0",
+        "expectation": "CWE-122:fail@buffer_overrun_dynamic.c:26"
+       },
+       {
+        "test": "199233-v1.0.0",
+        "expectation": "CWE-122:fail@buffer_overrun_dynamic.c:461"
+       },
+       {
+        "test": "199233-v1.0.0",
+        "expectation": "CWE-122:fail@buffer_overrun_dynamic.c:558"
+       },
+       {
+        "test": "199233-v1.0.0",
+        "expectation": "CWE-476:fail@buffer_overrun_dynamic.c:558"
+       },
+       {
+        "test": "199233-v1.0.0",
+        "expectation": "CWE-122:fail@buffer_overrun_dynamic.c:579"
+       },
+       {
+        "test": "199233-v1.0.0",
+        "expectation": "CWE-122:fail@buffer_overrun_dynamic.c:606"
+       },
+       {
+        "test": "199233-v1.0.0",
+        "expectation": "CWE-823:fail@buffer_overrun_dynamic.c:606"
+       },
+       {
+        "test": "199234-v1.0.0",
+        "expectation": "CWE-476:fail@buffer_overrun_dynamic.c:557"
+       },
+       {
+        "test": "199235-v1.0.0",
+        "expectation": "CWE-124:fail@buffer_underrun_dynamic.c:28"
+       },
+       {
+        "test": "199235-v1.0.0",
+        "expectation": "CWE-124:fail@buffer_underrun_dynamic.c:465"
+       },
+       {
+        "test": "199235-v1.0.0",
+        "expectation": "CWE-124:fail@buffer_underrun_dynamic.c:558"
+       },
+       {
+        "test": "199235-v1.0.0",
+        "expectation": "CWE-476:fail@buffer_underrun_dynamic.c:558"
+       },
+       {
+        "test": "199235-v1.0.0",
+        "expectation": "CWE-124:fail@buffer_underrun_dynamic.c:579"
+       },
+       {
+        "test": "199235-v1.0.0",
+        "expectation": "CWE-401:fail@buffer_underrun_dynamic.c:159"
+       }
+      ]
+     },
+     "outcome": "FN",
+     "role": "optional",
+     "rationale": "Same loop shapes as the seeded 129579 sites (write `buf[i]`/`doubleptr[i][j]` under `i<=N`/countdown loops where only the final iteration is OOB; cross-loop null-ness of row pointers; and the 159 leak where `if(i>0) free(buf[i])` skips buf[0] \u2014 a fact that must survive the loop join). Hypothesis, not verified per-site: identical state-merge mechanism; note 159 is a live regression (gcc14/15 TP, trunk FN).",
+     "expect": "these 14 sites go TP under the 129579 fix; 199235@159 specifically regains gcc14/15 behavior"
     }
    ]
   },
@@ -194,7 +445,11 @@
    "affects": [
     {
      "suite": "juliet-smoke",
-     "match": {"categories": ["OS Command Injection"]},
+     "match": {
+      "categories": [
+       "OS Command Injection"
+      ]
+     },
      "outcome": "FN",
      "rationale": "execl(\"/bin/sh\", ..., tainted data, NULL). exec* is not modeled at all, so the check also needs kf-modeling; that detail and the juliet evidence belong in a comment on this bug rather than a new report.",
      "expect": "with 129555 landed: 8 FN into TP"
@@ -220,7 +475,11 @@
    "affects": [
     {
      "suite": "juliet-smoke",
-     "match": {"categories": ["Uncontrolled Format String"]},
+     "match": {
+      "categories": [
+       "Uncontrolled Format String"
+      ]
+     },
      "outcome": "FN",
      "rationale": "fprintf(stdout, data) with tainted data; the good sink fprintf(stdout, \"%s\\n\", data) means a plain non-literal-format warning would flag both -- the check must be taint-sensitive.",
      "expect": "with 129555 landed: 8 FN into TP"
@@ -236,10 +495,65 @@
    "affects": [
     {
      "suite": "juliet-smoke",
-     "match": {"categories": ["Expression Always False", "Expression Always True"]},
+     "match": {
+      "categories": [
+       "Expression Always False",
+       "Expression Always True"
+      ]
+     },
      "outcome": "FN",
      "rationale": "the path-feasibility machinery already knows these conditions are constant and prunes the dead successor -- there is just no reporter attached; a thin layer over existing machinery.",
      "expect": "new checker turns up to 16 FN into TP"
+    },
+    {
+     "suite": "itc",
+     "outcome": "FN",
+     "match": {
+      "expectations": [
+       {
+        "test": "199239-v1.0.0",
+        "expectation": "CWE-398:fail@conflicting_cond.c:24"
+       },
+       {
+        "test": "199239-v1.0.0",
+        "expectation": "CWE-398:fail@conflicting_cond.c:43"
+       },
+       {
+        "test": "199239-v1.0.0",
+        "expectation": "CWE-398:fail@conflicting_cond.c:62"
+       },
+       {
+        "test": "199239-v1.0.0",
+        "expectation": "CWE-398:fail@conflicting_cond.c:83"
+       },
+       {
+        "test": "199239-v1.0.0",
+        "expectation": "CWE-398:fail@conflicting_cond.c:103"
+       },
+       {
+        "test": "199239-v1.0.0",
+        "expectation": "CWE-398:fail@conflicting_cond.c:118"
+       },
+       {
+        "test": "199239-v1.0.0",
+        "expectation": "CWE-398:fail@conflicting_cond.c:137"
+       },
+       {
+        "test": "199239-v1.0.0",
+        "expectation": "CWE-398:fail@conflicting_cond.c:157"
+       },
+       {
+        "test": "199239-v1.0.0",
+        "expectation": "CWE-398:fail@conflicting_cond.c:177"
+       },
+       {
+        "test": "199239-v1.0.0",
+        "expectation": "CWE-398:fail@conflicting_cond.c:199"
+       }
+      ]
+     },
+     "rationale": "ITC's contradictory-condition sites: (a==0)&&(a==1) and (a<5)&&(10<a) are provably-false conjunctions the path-feasibility machinery already prunes -- no reporter attached; the analyzers'-business sub-cluster hiding in the code-quality grab-bag.",
+     "expect": "the new checker turns these 10 FN into TP; optionally the 41 CWE-561 dead-branch sites if the diagnostic's path reaches the pruned successor"
     }
    ]
   },
@@ -252,7 +566,12 @@
    "affects": [
     {
      "suite": null,
-     "match": {"rules": ["-Wanalyzer-fd-use-without-check", "-Wanalyzer-write-to-string-literal"]},
+     "match": {
+      "rules": [
+       "-Wanalyzer-fd-use-without-check",
+       "-Wanalyzer-write-to-string-literal"
+      ]
+     },
      "outcome": "not-scored",
      "rationale": "every other analyzer warning carries a CWE taxon; fd-use-without-check without one costs the analyzer credit under any CWE-aware scoring. Proposed taxon, from the CWE 5.0 catalogue: CWE-252 (Unchecked Return Value) -- the fd is a failure sentinel from an unchecked open/socket/accept, parallel to the analyzer's own CWE-690 for the null-pointer case (690 is a child of 252; the catalogue has no fd-flavoured compound). Write-to-string-literal deliberately gets none: the catalogue models nowhere the program writing its own read-only data (CWE-471 is attacker-modifiable elements; CWE-758 is the UB catch-all), and a 758 tag would actively mis-credit -- its children include CWE-562/587/588, so hierarchy-aware matching would satisfy Return-of-Stack-Address and Fixed-Address expectations with a wholly different defect. Untagged is the honest outcome; the write-to-const sibling is the same class.",
      "expect": "a CWE-252 taxon lets CWE-aware matchers credit fd-use-without-check findings; where the unchecked return is an fd, juliet's Unchecked Return Value expectations could begin to match"
@@ -266,7 +585,11 @@
    "affects": [
     {
      "suite": "juliet-smoke",
-     "match": {"categories": ["Return of Stack Variable Address"]},
+     "match": {
+      "categories": [
+       "Return of Stack Variable Address"
+      ]
+     },
      "outcome": "FN",
      "rationale": "no at-return analyzer check exists (the middle-end -Wreturn-local-addr would match the exact line but is invisible to the analyzer-only findings stream); the use-site counterpart has its own open RFE, 116006. One variant already emits -Wanalyzer-use-of-pointer-in-stale-stack-frame at the caller (mis-anchored, see the scoring-convention candidates); the other's use-site silence is unexplained.",
      "expect": "new checker turns up to 2 FN into TP"
@@ -281,7 +604,12 @@
    "affects": [
     {
      "suite": "juliet-smoke",
-     "match": {"categories": ["Use After Free", "Attempt to Access Child of Non Structure Pointer"]},
+     "match": {
+      "categories": [
+       "Use After Free",
+       "Attempt to Access Child of Non Structure Pointer"
+      ]
+     },
      "outcome": "FN",
      "rationale": "the dangling dereference / member access is inside printLine/printStructLine in io.c; the TU-local analyzer sees only an opaque call. -flto -fanalyzer catches CWE-588 with a matching path -- the concrete LTO-variant motivation. LTO mode has its own open oddities (94976: SSA names leaking through), which the LTO-variant idea inherits.",
      "expect": "compiling io.c (-flto -fanalyzer or -include io.c) turns up to 14 FN into TP"
@@ -296,7 +624,13 @@
    "affects": [
     {
      "suite": "juliet-smoke",
-     "match": {"categories": ["Memory Leak", "Missing Release of File Descriptor or Handle After Effective Lifetime", "Missing Reference to Active File Descriptor or Handle"]},
+     "match": {
+      "categories": [
+       "Memory Leak",
+       "Missing Release of File Descriptor or Handle After Effective Lifetime",
+       "Missing Reference to Active File Descriptor or Handle"
+      ]
+     },
      "outcome": "FN",
      "rationale": "21 FNs are semantically detected (file-leak + malloc-leak at the closing brace, deltas +2..+7) but the expectation line never appears on any event path, so path+1 cannot bridge them.",
      "expect": "function-extent matching (or wider location tolerance) flips all three categories to full credit"
@@ -311,7 +645,11 @@
    "affects": [
     {
      "suite": "juliet-smoke",
-     "match": {"categories": ["Heap Based Buffer Overflow"]},
+     "match": {
+      "categories": [
+       "Heap Based Buffer Overflow"
+      ]
+     },
      "outcome": "FN",
      "role": "distinct from the 108432 analyzer gap on the same category: this is the matcher-policy half",
      "rationale": "-Wanalyzer-allocation-size fires at the malloc(10) (delta -8/-9 from the loop-write sink, stable since gcc13) and its event path stops there; accepting the allocation site as an alternative would credit the detection.",
@@ -327,7 +665,11 @@
    "affects": [
     {
      "suite": "juliet-smoke",
-     "match": {"categories": ["Improper Initialization"]},
+     "match": {
+      "categories": [
+       "Improper Initialization"
+      ]
+     },
      "outcome": "FN",
      "rationale": "-Wanalyzer-use-of-uninitialized-value fires at the strcat sink (new since GCC 14) but the expectation sits on the FLAW comment before an empty statement -- a line that generates no events, so no event path can reach it.",
      "expect": "wider primary tolerance, sink-anchored locations, or a disputes-overlay entry credits 8 detections the analyzer already makes"
@@ -342,7 +684,12 @@
    "affects": [
     {
      "suite": "juliet-smoke",
-     "match": {"categories": ["Integer Overflow", "Integer Underflow"]},
+     "match": {
+      "categories": [
+       "Integer Overflow",
+       "Integer Underflow"
+      ]
+     },
      "outcome": "FN",
      "rationale": "fscanf-seeded char promoted to int, then narrowed back: the arithmetic cannot overflow after promotion, so the flaw is only the implementation-defined narrowing -- not UB as written; no analyzer checker treats it as a defect. The 2026-12-15 FN triage recommends out-of-scope, parallel to numeric truncation. If kept in scope, detection would additionally depend on 106021 (scanf and cousins as taint sources).",
      "expect": "decision: move both categories to OUT_OF_SCOPE (removing 16 FN), or file a narrowing-conversion checker RFE"
@@ -357,7 +704,11 @@
    "affects": [
     {
      "suite": "juliet-smoke",
-     "match": {"categories": ["Assignment of Fixed Address to Pointer"]},
+     "match": {
+      "categories": [
+       "Assignment of Fixed Address to Pointer"
+      ]
+     },
      "outcome": "FN",
      "rationale": "charPointer = (char*)0x400000: the deref is platform-dependent (valid on non-PIE x86-64) -- a portability assumption, matching the existing 'Reliance on Data Memory Layout' out-of-scope rationale. An origin-based checker is implementable (svalue origins are tracked) but would be a policy checker.",
      "expect": "decision: OUT_OF_SCOPE (removing 8 FN), or keep in scope and file a policy-checker RFE"
@@ -372,7 +723,11 @@
    "affects": [
     {
      "suite": "juliet-smoke",
-     "match": {"categories": ["Dead Code"]},
+     "match": {
+      "categories": [
+       "Dead Code"
+      ]
+     },
      "outcome": "FN",
      "rationale": "mechanically unreachable, not merely undetected: code after return is dropped at CFG build; an uncalled static is never explored. Detection is -Wunreachable-code / -Wunused-function territory (no CWE tag), like 'Unused Variable' already excluded.",
      "expect": "decision: OUT_OF_SCOPE (removing 2 FN); the FN triage recommends this"
@@ -390,7 +745,11 @@
    "affects": [
     {
      "suite": "itc",
-     "match": {"tests": ["199233-v1.0.0"]},
+     "match": {
+      "tests": [
+       "199233-v1.0.0"
+      ]
+     },
      "outcome": "not-scored",
      "rationale": "same defect emitted 2-4 times per site from distinct exploded-graph paths; expectation-level verdicts mostly unchanged, so this is diagnostic churn (finding counts inflate; adjacent pass expectations can gain spurious emissions). The general duplication phenomenon has a pre-existing report, PR analyzer/109438; this draft is the trunk regression (GCC 16 emitted once, trunk 2-4x) with a mechanism and a reduced repro.",
      "expect": "dedup collapses the finding counts; little score movement expected beyond noise removal"
@@ -408,7 +767,11 @@
    "affects": [
     {
      "suite": "itc",
-     "match": {"tests": ["199313-v1.0.0"]},
+     "match": {
+      "tests": [
+       "199313-v1.0.0"
+      ]
+     },
      "outcome": "FN",
      "rationale": "the warning first appeared in GCC 14 and survives 14/15/16; absent on trunk. State-merging loss (PR analyzer/129579 family).",
      "expect": "fix restores -Wanalyzer-infinite-loop at st_underrun.c:88 and 125"
@@ -426,7 +789,13 @@
    "affects": [
     {
      "suite": "itc",
-     "match": {"tests": ["199263-v1.0.0", "199317-v1.0.0", "199236-v1.0.0"]},
+     "match": {
+      "tests": [
+       "199263-v1.0.0",
+       "199317-v1.0.0",
+       "199236-v1.0.0"
+      ]
+     },
      "outcome": "FN",
      "rationale": "companion note to PR 129579, not a new bug: lost null-argument / uninit / possible-null warnings on loop-written state, each restored by -fno-analyzer-state-merge, each verified on a reduced testcase. Pre-existing open reports of the same mechanism: 118702 and 115089 (uninit FNs without -fno-analyzer-state-merge), 109190 (array initialized by a for loop), 109292 (for-loop iterator FN)",
      "expect": "fix (or the 129579 fix if the mechanism is shared) restores those warnings"
@@ -444,10 +813,2364 @@
    "affects": [
     {
      "suite": "itc",
-     "match": {"tests": ["199275-v1.0.0"]},
+     "match": {
+      "tests": [
+       "199275-v1.0.0"
+      ]
+     },
      "outcome": "FN",
      "rationale": "trunk no longer reports -Wanalyzer-null-dereference on a malloc-failure path through a long-running loop (a true positive); --param analyzer-max-enodes-per-program-point=2 restores it -- a mechanism distinct from 129579's state merging.",
      "expect": "fix restores the null-deref at invalid_memory_access.c:320"
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "itc-concurrency-out-of-scope",
+   "summary": "ITC Concurrency defects (103 FNs, zero findings on all 11 tests): -fanalyzer has no thread or lock model",
+   "kind": "suite-scope",
+   "disposition": "drafting",
+   "affects": [
+    {
+     "suite": "itc",
+     "match": {
+      "categories": [
+       "Concurrency defects"
+      ]
+     },
+     "outcome": "FN",
+     "role": "wholesale category exclusion; supersedes the sub-cluster drafts below unless the reviewer prefers finer granularity",
+     "rationale": "Single-threaded per-TU symbolic execution: pthread_create is an unknown external so thread-entry bodies are never explored, pthread_mutex_* have no state machine, and lock-order/interleaving reasoning is absent by design (cf. juliet.py OUT_OF_SCOPE: Improper Locking, Unlock Of Resource That Is Not Locked, Race/TOCTOU). Never-detected in gcc10..pristine, so this is scope, not regression.",
+     "expect": "Marking the category out of scope removes 103 residual ITC FNs (15.4% of the 667 ITC residual). If a per-thread mutex state machine plus pthread_create entry-point modeling ever lands, it would recover the 34 lock-discipline sites (double_lock, double_release/CWE-765, lock_never_unlock/CWE-667, sleep_lock, unlock_without_lock) without full interleaving; the 21 dead_lock/race/livelock sites additionally need scheduler modeling. Excludes the 48 artifact sites covered by the companion drafts."
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "itc-control-unchecked-allocation-fps",
+   "summary": "Analyzer null-deref/allocation-size policy warnings fire on ITC control tests whose pass expectations only encode the removed defect class",
+   "kind": "suite-scope",
+   "disposition": "wontfile",
+   "affects": [
+    {
+     "suite": "itc",
+     "match": {
+      "expectations": [
+       {
+        "test": "199234-v1.0.0",
+        "expectation": "CWE-122:pass@buffer_overrun_dynamic.c:150"
+       },
+       {
+        "test": "199236-v1.0.0",
+        "expectation": "CWE-124:pass@buffer_underrun_dynamic.c:151"
+       },
+       {
+        "test": "199236-v1.0.0",
+        "expectation": "CWE-124:pass@buffer_underrun_dynamic.c:479"
+       },
+       {
+        "test": "199252-v1.0.0",
+        "expectation": "CWE-463:pass@deletion_of_data_structure_sentinel.c:25"
+       }
+      ]
+     },
+     "outcome": "FP",
+     "role": "optional",
+     "rationale": "Control variants leave calloc/malloc results unchecked; possible-null-dereference on `*(*(buf+i)+j)`-style derefs (150/151/25) and allocation-size on the char[5]->int* cast (478, within +/-1 of 479) are intended analyzer policy. TN->FP transitions at gcc11-13 track sensitivity improvements. The allocation-size@478 case (5-byte region, 4-byte int write, in bounds) may itself be over-eager \u2014 worth a look even though the scoring outcome is suite-scope.",
+     "expect": "stable FP unless matcher scopes pass expectations to the CWE under test"
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "itc-control-real-uaf",
+   "summary": "199236 control function 037 genuinely frees doubleptr[i] each iteration then writes doubleptr[0][0] the next \u2014 analyzer is right, pass expectation is wrong",
+   "kind": "suite-scope",
+   "disposition": "wontfile",
+   "affects": [
+    {
+     "suite": "itc",
+     "match": {
+      "expectations": [
+       {
+        "test": "199236-v1.0.0",
+        "expectation": "CWE-124:pass@buffer_underrun_dynamic.c:719"
+       }
+      ]
+     },
+     "outcome": "FP",
+     "role": "optional",
+     "rationale": "-Wanalyzer-use-after-free@722 (path 715,717,719,720,722,723) is a true positive: free(doubleptr[i]) at 723, write doubleptr[0][0] at 722 on i>=1. The companion -Wanalyzer-null-dereference@722 (null-check at 720 applies to doubleptr[i], merge loses it for doubleptr[0]) is a genuine loop-merge FP of the entry-1 family; either way the pass expectation is unsatisfiable.",
+     "expect": "none; test bug"
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "itc-littlemem-wrong-global",
+   "summary": "littlemem_st 008-011 func_002 write through littlemem_st_007_s_001_gbl_str instead of their own global \u2014 intended defect unreachable",
+   "kind": "suite-scope",
+   "disposition": "wontfile",
+   "affects": [
+    {
+     "suite": "itc",
+     "match": {
+      "expectations": [
+       {
+        "test": "199277-v1.0.0",
+        "expectation": "CWE-131:fail@littlemem_st.c:228"
+       },
+       {
+        "test": "199277-v1.0.0",
+        "expectation": "CWE-131:fail@littlemem_st.c:272"
+       },
+       {
+        "test": "199277-v1.0.0",
+        "expectation": "CWE-131:fail@littlemem_st.c:307"
+       },
+       {
+        "test": "199277-v1.0.0",
+        "expectation": "CWE-131:fail@littlemem_st.c:343"
+       }
+      ]
+     },
+     "outcome": "FN",
+     "role": "optional",
+     "rationale": "Each site writes `littlemem_st_007_s_001_gbl_str->c = 1` while its own global (set to the 10-byte gbl_buf in func_001) is never written; on the path the 007 global is unset. The analyzer does flag the intended size mismatch at the casts (allocation-size@214/258/300/332) but the expectations sit 14 lines away at the writes. Contrast 006, where the correct global is used and the analyzer catches it (oob@144 with cross-function path).",
+     "expect": "none without fixing the test"
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "itc-cast-line-expectation-placement",
+   "summary": "Expectation on the cast line; analyzer emits the OOB at the write 3 lines later and the event path skips the cast",
+   "kind": "scoring-convention",
+   "disposition": "drafting",
+   "affects": [
+    {
+     "suite": "itc",
+     "match": {
+      "expectations": [
+       {
+        "test": "199233-v1.0.0",
+        "expectation": "CWE-704:fail@buffer_overrun_dynamic.c:492"
+       }
+      ]
+     },
+     "outcome": "FN",
+     "role": "optional",
+     "rationale": "Defect IS detected: oob@495 (`*(p+30)` on a 5-int heap block) with path [488,490,493,495,616,653,658,750] \u2014 the cast assignment at 492 generates no event, so path+/-1 matching cannot bridge 492->495. Decide: widen matcher, move expectation, or make casts emit path events.",
+     "expect": "credited if matcher tolerates cast-to-use distance"
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "itc-unsatisfiable-expectations",
+   "summary": "Expectations demanding diagnostics where no defect exists (free of maybe-NULL; guarded in-bounds control casts; sentinel actually written)",
+   "kind": "suite-scope",
+   "disposition": "wontfile",
+   "affects": [
+    {
+     "suite": "itc",
+     "match": {
+      "expectations": [
+       {
+        "test": "199233-v1.0.0",
+        "expectation": "CWE-476:fail@buffer_overrun_dynamic.c:153"
+       },
+       {
+        "test": "199234-v1.0.0",
+        "expectation": "CWE-704:fail@buffer_overrun_dynamic.c:491"
+       },
+       {
+        "test": "199234-v1.0.0",
+        "expectation": "CWE-468:fail@buffer_overrun_dynamic.c:494"
+       },
+       {
+        "test": "199251-v1.0.0",
+        "expectation": "CWE-463:fail@deletion_of_data_structure_sentinel.c:61"
+       }
+      ]
+     },
+     "outcome": "FN",
+     "role": "optional",
+     "rationale": "153: free(buf[i]) of an unchecked calloc result \u2014 free(NULL) is well-defined, no sound CWE-476 diagnostic exists. 491/494: control 027 cast and `*(p+1)` write are in-bounds and NULL-guarded at 492; source comments say 'should not detect' yet expectations are fail-tagged. 61: 003 writes ptr[15]='\\0' before memcpy(str,ptr,16) \u2014 the sentinel IS preserved; no defect on the path (contrast 002 at 40).",
+     "expect": "none"
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "possible-null-deref-path-misses",
+   "summary": "Unchecked-calloc derefs missed on two 199234 paths while the identical inline pattern is flagged (144/150/510/549)",
+   "kind": "bug",
+   "disposition": "drafting",
+   "affects": [
+    {
+     "suite": "itc",
+     "match": {
+      "expectations": [
+       {
+        "test": "199234-v1.0.0",
+        "expectation": "CWE-476:fail@buffer_overrun_dynamic.c:433"
+       },
+       {
+        "test": "199234-v1.0.0",
+        "expectation": "CWE-476:fail@buffer_overrun_dynamic.c:512"
+       }
+      ]
+     },
+     "outcome": "FN",
+     "role": "optional",
+     "rationale": "433: calloc result passed to a helper and deref'd there (call at 440 precedes the NULL check at 441) \u2014 interprocedural possible-null-deref not flagged. 512: buf2 (unchecked calloc at 506) deref'd after the loop that flagged buf1 at 510. Both are true positives by the analyzer's own policy; minimize and file.",
+     "expect": "possible-null-dereference emitted at both sites"
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "negative-index-multilevel-oob",
+   "summary": "Concrete negative index into a malloc'd pointer array (row or column) not flagged; direct `*(buf-1)` sites ARE flagged",
+   "kind": "bug",
+   "disposition": "drafting",
+   "affects": [
+    {
+     "suite": "itc",
+     "match": {
+      "expectations": [
+       {
+        "test": "199235-v1.0.0",
+        "expectation": "CWE-124:fail@buffer_underrun_dynamic.c:673"
+       },
+       {
+        "test": "199235-v1.0.0",
+        "expectation": "CWE-476:fail@buffer_underrun_dynamic.c:673"
+       },
+       {
+        "test": "199235-v1.0.0",
+        "expectation": "CWE-124:fail@buffer_underrun_dynamic.c:678"
+       },
+       {
+        "test": "199235-v1.0.0",
+        "expectation": "CWE-476:fail@buffer_underrun_dynamic.c:678"
+       }
+      ]
+     },
+     "outcome": "FN",
+     "role": "optional",
+     "rationale": "199235:035: loc1 is concretely -1 after `if(loc1==0) loc1--;` then `doubleptr[loc1][loc2]='T'` reads the pointer array out of bounds (row) and `doubleptr[0][loc2]` writes 1 byte before a 10-byte row (column). The analyzer catches one-level negative writes (oob@44 etc.) but bails on the two-level deref; outer-deref null is caught at 668.",
+     "expect": "out-of-bounds on both sites"
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "itc-unbounded-index-policy",
+   "summary": "rand()-derived index makes the access offset unknowable; analyzer by design does not warn on unknown offsets",
+   "kind": "rfe",
+   "disposition": "wontfile",
+   "affects": [
+    {
+     "suite": "itc",
+     "match": {
+      "expectations": [
+       {
+        "test": "199235-v1.0.0",
+        "expectation": "CWE-124:fail@buffer_underrun_dynamic.c:252"
+       }
+      ]
+     },
+     "outcome": "FN",
+     "role": "optional",
+     "rationale": "`index=rand()-2; buf[-index]=1;` \u2014 flagging every heap access with an unconstrained offset would be maximally noisy; the foldable sibling (oob@267, `(-2*index)+1` with index=3) is caught. Policy decision, not a bug; revisit if an unbounded-offset check is ever added.",
+     "expect": "none"
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "itc-overlap-copy-check",
+   "summary": "No -fanalyzer check for copies between overlapping regions (CWE-1260); -Wrestrict only covers direct libc calls",
+   "kind": "rfe",
+   "disposition": "drafting",
+   "affects": [
+    {
+     "suite": "itc",
+     "match": {
+      "expectations": [
+       {
+        "test": "199293-v1.0.0",
+        "expectation": "CWE-1260:fail@ow_memcpy.c:24"
+       },
+       {
+        "test": "199293-v1.0.0",
+        "expectation": "CWE-1260:fail@ow_memcpy.c:41"
+       }
+      ]
+     },
+     "outcome": "FN",
+     "role": "optional",
+     "rationale": "Zero findings on the TU in every column. 002 is a genuine memmove-should-be-used case (byte loop copying &buf[2]<-&buf[0], overlapping). 001 (`buf[i]=buf[i+2]`) only 'overlaps' as aggregate ranges \u2014 element-wise it is well-defined; expectation quality is debatable.",
+     "expect": "new overlap diagnostic credits 41 (24 debatable)"
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "itc-sentinel-termination-check",
+   "summary": "No analyzer check for a buffer completely filled by memcpy with no room left for the NUL terminator",
+   "kind": "rfe",
+   "disposition": "drafting",
+   "affects": [
+    {
+     "suite": "itc",
+     "match": {
+      "expectations": [
+       {
+        "test": "199251-v1.0.0",
+        "expectation": "CWE-463:fail@deletion_of_data_structure_sentinel.c:40"
+       }
+      ]
+     },
+     "outcome": "FN",
+     "role": "optional",
+     "rationale": "`memcpy(str2,str1,strlen(str1))` fills all 16 bytes of str2; str1's NUL is never copied. No GCC diagnostic covers 'size equals destination capacity for a char buffer later used as a string'.",
+     "expect": "new termination diagnostic credits the site"
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "itc-cross-thread-stack-escape",
+   "summary": "Global pointer to a thread's stack array dereferenced across threads; requires thread/escape modeling the analyzer does not have",
+   "kind": "rfe",
+   "disposition": "drafting",
+   "affects": [
+    {
+     "suite": "itc",
+     "match": {
+      "expectations": [
+       {
+        "test": "199309-v1.0.0",
+        "expectation": "CWE-672:fail@st_cross_thread_access.c:64"
+       },
+       {
+        "test": "199309-v1.0.0",
+        "expectation": "CWE-672:fail@st_cross_thread_access.c:153"
+       },
+       {
+        "test": "199309-v1.0.0",
+        "expectation": "CWE-672:fail@st_cross_thread_access.c:251"
+       },
+       {
+        "test": "199309-v1.0.0",
+        "expectation": "CWE-672:fail@st_cross_thread_access.c:335"
+       },
+       {
+        "test": "199309-v1.0.0",
+        "expectation": "CWE-672:fail@st_cross_thread_access.c:411"
+       },
+       {
+        "test": "199309-v1.0.0",
+        "expectation": "CWE-672:fail@st_cross_thread_access.c:498"
+       }
+      ]
+     },
+     "outcome": "FN",
+     "role": "optional",
+     "rationale": "All six are zero-findings in every column: pthread_create/inter-thread stack escape is entirely unmodeled. Large feature; the six expectations all ride on it.",
+     "expect": "only a concurrency model moves these"
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "itc-stack-exhaustion-unmodeled",
+   "summary": "No -fanalyzer stack-frame-size/exhaustion modeling; also 4/7 expectations sit on typedef member declarations",
+   "kind": "rfe",
+   "disposition": "drafting",
+   "affects": [
+    {
+     "suite": "itc",
+     "match": {
+      "expectations": [
+       {
+        "test": "199311-v1.0.0",
+        "expectation": "CWE-121:fail@st_overflow.c:21"
+       },
+       {
+        "test": "199311-v1.0.0",
+        "expectation": "CWE-121:fail@st_overflow.c:32"
+       },
+       {
+        "test": "199311-v1.0.0",
+        "expectation": "CWE-121:fail@st_overflow.c:76"
+       },
+       {
+        "test": "199311-v1.0.0",
+        "expectation": "CWE-121:fail@st_overflow.c:115"
+       },
+       {
+        "test": "199311-v1.0.0",
+        "expectation": "CWE-121:fail@st_overflow.c:133"
+       },
+       {
+        "test": "199311-v1.0.0",
+        "expectation": "CWE-121:fail@st_overflow.c:166"
+       },
+       {
+        "test": "199311-v1.0.0",
+        "expectation": "CWE-121:fail@st_overflow.c:198"
+       }
+      ]
+     },
+     "outcome": "FN",
+     "role": "optional",
+     "rationale": "Constructs are stack-SIZE exhaustion (1MB locals, 0.5MB by-value struct args, depth-10 recursion), mislabeled CWE-121. Emitted findings on the TU are unrelated use-of-uninitialized-value@55/85/124 (uninit structs passed by value). 4 of 7 expectations are on struct-member declarations inside typedefs (32/133/166/198) \u2014 not matchable by any path-based diagnostic; note -Wframe-larger-than exists outside the analyzer.",
+     "expect": "a stack-usage diagnostic, or wontfile after human review of the placement issue"
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "itc-loop-index-goes-negative",
+   "summary": "Loop index crosses zero (read in loop condition before the in-body guard); widening loses the concrete -1 OOB read",
+   "kind": "bug",
+   "disposition": "drafting",
+   "affects": [
+    {
+     "suite": "itc",
+     "match": {
+      "expectations": [
+       {
+        "test": "199314-v1.0.0",
+        "expectation": "CWE-124:fail@st_underrun.c:51"
+       },
+       {
+        "test": "199314-v1.0.0",
+        "expectation": "CWE-124:fail@st_underrun.c:235"
+       },
+       {
+        "test": "199314-v1.0.0",
+        "expectation": "CWE-124:fail@st_underrun.c:237"
+       }
+      ]
+     },
+     "outcome": "FN",
+     "role": "optional",
+     "rationale": "`for (;s.buf[len] != 'Z'; len--) { if (len<0) break; }` \u2014 the condition reads s.buf[-1] on the iteration after len hits 0 (guard is in the body, read precedes it). Requires ~7 concrete iterations before the OOB read; likely same family as PR 108432 (OOB in loops) \u2014 verify before filing separately. The emitted uninit@233 on this TU is unrelated.",
+     "expect": "out-of-bounds read flagged when loop reasoning retains concrete negative index"
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "itc-intra-struct-member-overrun",
+   "summary": "strcpy of 12 bytes into a char[10] struct member stays inside the struct object; no member-precision bounds check",
+   "kind": "rfe",
+   "disposition": "drafting",
+   "affects": [
+    {
+     "suite": "itc",
+     "match": {
+      "expectations": [
+       {
+        "test": "199314-v1.0.0",
+        "expectation": "CWE-121:fail@st_underrun.c:212"
+       }
+      ]
+     },
+     "outcome": "FN",
+     "role": "optional",
+     "rationale": "`strcpy(s.buf,\"STRING !!!!\")` overruns s.buf[10] into s.buf1 within st_underrun_006_s_001; the region model treats the whole struct as one object so nothing is out of bounds. Technically UB at the member boundary; the in-source comment (JDR) itself debates whether it is a defect. Low-priority member-precision RFE; could also be ruled suite-scope.",
+     "expect": "member-level bounds check, or wontfile"
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "func-ptr-signature-mismatch",
+   "summary": "RFE: no -fanalyzer check for calls/comparisons involving mismatched function-pointer signatures (CWE-704/686/685/628/480)",
+   "kind": "rfe",
+   "disposition": "drafting",
+   "affects": [
+    {
+     "suite": "itc",
+     "outcome": "FN",
+     "match": {
+      "expectations": [
+       {
+        "test": "199237-v1.0.0",
+        "expectation": "CWE-480:fail@cmp_funcadr.c:26"
+       },
+       {
+        "test": "199237-v1.0.0",
+        "expectation": "CWE-480:fail@cmp_funcadr.c:48"
+       },
+       {
+        "test": "199265-v1.0.0",
+        "expectation": "CWE-704:fail@func_pointer.c:41"
+       },
+       {
+        "test": "199265-v1.0.0",
+        "expectation": "CWE-704:fail@func_pointer.c:60"
+       },
+       {
+        "test": "199265-v1.0.0",
+        "expectation": "CWE-704:fail@func_pointer.c:80"
+       },
+       {
+        "test": "199265-v1.0.0",
+        "expectation": "CWE-704:fail@func_pointer.c:171"
+       },
+       {
+        "test": "199265-v1.0.0",
+        "expectation": "CWE-704:fail@func_pointer.c:255"
+       },
+       {
+        "test": "199265-v1.0.0",
+        "expectation": "CWE-704:fail@func_pointer.c:257"
+       },
+       {
+        "test": "199265-v1.0.0",
+        "expectation": "CWE-704:fail@func_pointer.c:265"
+       },
+       {
+        "test": "199265-v1.0.0",
+        "expectation": "CWE-704:fail@func_pointer.c:284"
+       },
+       {
+        "test": "199265-v1.0.0",
+        "expectation": "CWE-704:fail@func_pointer.c:307"
+       },
+       {
+        "test": "199265-v1.0.0",
+        "expectation": "CWE-704:fail@func_pointer.c:373"
+       },
+       {
+        "test": "199265-v1.0.0",
+        "expectation": "CWE-704:fail@func_pointer.c:453"
+       },
+       {
+        "test": "199265-v1.0.0",
+        "expectation": "CWE-704:fail@func_pointer.c:484"
+       },
+       {
+        "test": "199265-v1.0.0",
+        "expectation": "CWE-704:fail@func_pointer.c:528"
+       },
+       {
+        "test": "199327-v1.0.0",
+        "expectation": "CWE-686:fail@wrong_arguments_func_pointer.c:93"
+       },
+       {
+        "test": "199327-v1.0.0",
+        "expectation": "CWE-686:fail@wrong_arguments_func_pointer.c:113"
+       },
+       {
+        "test": "199327-v1.0.0",
+        "expectation": "CWE-686:fail@wrong_arguments_func_pointer.c:140"
+       },
+       {
+        "test": "199327-v1.0.0",
+        "expectation": "CWE-686:fail@wrong_arguments_func_pointer.c:490"
+       },
+       {
+        "test": "199327-v1.0.0",
+        "expectation": "CWE-686:fail@wrong_arguments_func_pointer.c:527"
+       },
+       {
+        "test": "199327-v1.0.0",
+        "expectation": "CWE-685:fail@wrong_arguments_func_pointer.c:160"
+       },
+       {
+        "test": "199327-v1.0.0",
+        "expectation": "CWE-685:fail@wrong_arguments_func_pointer.c:181"
+       },
+       {
+        "test": "199327-v1.0.0",
+        "expectation": "CWE-628:fail@wrong_arguments_func_pointer.c:200"
+       }
+      ]
+     },
+     "rationale": "calls through cast function pointers with wrong return type / wrong argument types / wrong argument counts, plus comparing a function address to NULL. The analyzer already resolves and analyzes the actual target (it reports the target's malloc-leak at the 199265 call site @123), so fndecl-vs-pointer-type comparison at the call/compare site is implementable; today no check exists, so all 23 sites are FN in every column gcc10..pristine. The wrong-signature calls also seed wrong-property noise: -Wanalyzer-out-of-bounds@52/@73 (x2 each) on 199327.",
+     "expect": "new checker turns 23 never-detected FN into TP; secondary: removes the OOB mis-emissions at 199327:52/73"
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "itc-clean-twin-allocation-fps",
+   "summary": "suite-scope decision: ITC defect-free files deref/leak unchecked allocations; analyzer possible-null/malloc-leak findings score FP against their pass expectations",
+   "kind": "suite-scope",
+   "disposition": "drafting",
+   "affects": [
+    {
+     "suite": "itc",
+     "outcome": "FP",
+     "match": {
+      "expectations": [
+       {
+        "test": "199264-v1.0.0",
+        "expectation": "CWE-465:pass@free_null_pointer.c:85"
+       },
+       {
+        "test": "199264-v1.0.0",
+        "expectation": "CWE-465:pass@free_null_pointer.c:119"
+       },
+       {
+        "test": "199264-v1.0.0",
+        "expectation": "CWE-465:pass@free_null_pointer.c:249"
+       },
+       {
+        "test": "199266-v1.0.0",
+        "expectation": "CWE-704:pass@func_pointer.c:131"
+       },
+       {
+        "test": "199266-v1.0.0",
+        "expectation": "CWE-704:pass@func_pointer.c:438"
+       },
+       {
+        "test": "199266-v1.0.0",
+        "expectation": "CWE-704:pass@func_pointer.c:617"
+       },
+       {
+        "test": "199290-v1.0.0",
+        "expectation": "CWE-476:pass@null_pointer.c:258"
+       },
+       {
+        "test": "199290-v1.0.0",
+        "expectation": "CWE-476:pass@null_pointer.c:353"
+       },
+       {
+        "test": "199320-v1.0.0",
+        "expectation": "CWE-824:pass@uninit_pointer.c:242"
+       },
+       {
+        "test": "199328-v1.0.0",
+        "expectation": "CWE-686:pass@wrong_arguments_func_pointer.c:379"
+       },
+       {
+        "test": "199328-v1.0.0",
+        "expectation": "CWE-685:pass@wrong_arguments_func_pointer.c:452"
+       }
+      ]
+     },
+     "rationale": "two mechanisms, both real behavior on genuinely unchecked code: (i) -Wanalyzer-{,possible-}null-{deref,argument} on unchecked malloc/calloc/strdup results at or within 1 line of the pass line (199290 null-argument@258 exact-line; 199264 possible-null-argument@118 vs pass@119; 199328 possible-null-argument@380 vs pass@379); (ii) malloc-leak findings anchored away from the pass line whose event paths cross it (verified: 199266 malloc-leak@133 path includes 131; @442 includes 438; @634 includes 617) - those 'clean' functions really do leak (returned buffer assigned to a char / never freed). Most became FP at gcc12 (TN in gcc10/11); 199320@242 FP since gcc11. The suite is internally inconsistent: identical unchecked-malloc derefs on the defect twins carry *fail* expectations (Entry 5).",
+     "expect": "decision: either ITC accepts unchecked-allocation findings as TP (pass expectations are wrong) or the suite is scored with possible-null/leak findings suppressed; not an analyzer bug"
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "possible-null-loop-body-gaps",
+   "summary": "null/possible-null derefs in loop-heavy allocation bodies of 199265/199327 are never reported",
+   "kind": "bug",
+   "disposition": "drafting",
+   "affects": [
+    {
+     "suite": "itc",
+     "outcome": "FN",
+     "match": {
+      "expectations": [
+       {
+        "test": "199265-v1.0.0",
+        "expectation": "CWE-476:fail@func_pointer.c:157"
+       },
+       {
+        "test": "199265-v1.0.0",
+        "expectation": "CWE-476:fail@func_pointer.c:216"
+       },
+       {
+        "test": "199265-v1.0.0",
+        "expectation": "CWE-476:fail@func_pointer.c:229"
+       },
+       {
+        "test": "199265-v1.0.0",
+        "expectation": "CWE-476:fail@func_pointer.c:240"
+       },
+       {
+        "test": "199265-v1.0.0",
+        "expectation": "CWE-476:fail@func_pointer.c:262"
+       },
+       {
+        "test": "199265-v1.0.0",
+        "expectation": "CWE-476:fail@func_pointer.c:443"
+       },
+       {
+        "test": "199265-v1.0.0",
+        "expectation": "CWE-476:fail@func_pointer.c:560"
+       },
+       {
+        "test": "199265-v1.0.0",
+        "expectation": "CWE-465:fail@func_pointer.c:179"
+       },
+       {
+        "test": "199327-v1.0.0",
+        "expectation": "CWE-476:fail@wrong_arguments_func_pointer.c:461"
+       }
+      ]
+     },
+     "role": "two sub-shapes: (a) unchecked malloc derefs inside nested for-loop init bodies (157/216/229/240/461) - the same construct the analyzer does flag in simple contexts (cf. 199264:83/92), so loop nesting loses the nullness; mechanism is the never-detected sibling of the 129579/state-merge-followups loop losses (199236) but predates trunk - FN in every column; (b) provable-NULL doubleptr deref/free after a wrong-signature call discards the assignment (177/179/182/465@179, function_005) - TP in gcc11 only, lost at the gcc12 rewrite; an untracked old regression",
+     "rationale": "doubleptr = malloc(...) then doubleptr[i]=malloc(...) then doubleptr[i][j] writes - no possible-null-deref; and doubleptr==NULL constant flows to derefs but no warning fires",
+     "expect": "fix restores possible-null warnings in loop-heavy bodies (a) and null-deref warnings at 177/179/182 (b); 12 FN into TP"
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "null-deref-shape-gaps",
+   "summary": "-Wanalyzer-null-dereference misses union-member writes and array-subscript writes through NULL, and the NULL[i] free in null_pointer_017",
+   "kind": "bug",
+   "disposition": "drafting",
+   "affects": [
+    {
+     "suite": "itc",
+     "outcome": "FN",
+     "match": {
+      "expectations": [
+       {
+        "test": "199289-v1.0.0",
+        "expectation": "CWE-476:fail@null_pointer.c:94"
+       },
+       {
+        "test": "199289-v1.0.0",
+        "expectation": "CWE-476:fail@null_pointer.c:180"
+       },
+       {
+        "test": "199289-v1.0.0",
+        "expectation": "CWE-476:fail@null_pointer.c:340"
+       }
+      ]
+     },
+     "rationale": "199289 detects 001-004/007/008 null derefs (MEM_REF/return paths) but misses: p->s1.a through a NULL union pointer (94, while the struct case at 63 is caught - union member access shape); p[3]=1 ARRAY_REF write through NULL (180); free(NULL[i]) after while(flag) never allocates (340, flag=0 passed at 331 - TP in gcc11 only, lost since gcc12). Each needs a reduced repro before filing.",
+     "expect": "null-deref warnings at 94/180 restored or added; 340 additionally needs the old gcc12-era loss bisected"
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "wild-pointer-deref",
+   "summary": "RFE: detect dereference of pointers built from unknown integers (rand()/arithmetic casts), ITC's CWE-822 wild-pointer family",
+   "kind": "rfe",
+   "disposition": "drafting",
+   "affects": [
+    {
+     "suite": "itc",
+     "outcome": "FN",
+     "match": {
+      "expectations": [
+       {
+        "test": "199289-v1.0.0",
+        "expectation": "CWE-822:fail@null_pointer.c:105"
+       },
+       {
+        "test": "199289-v1.0.0",
+        "expectation": "CWE-476:fail@null_pointer.c:105"
+       }
+      ]
+     },
+     "rationale": "p = (int*)(intptr_t)rand(); *p = 1 - the value is unknown, so null-deref cannot fire; no checker exists for deref of a pointer whose origin is a cast-from-unknown-integer. Never detected in any column. Policy-checker territory (the deref may be valid); the analogous 007 case (2*a-6 == 0) is detected as null-deref.",
+     "expect": "an origin-based wild-pointer check turns 2 FN into TP (policy decision needed on unknown-value derefs)"
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "func-pointer-cast-call-regression",
+   "summary": "[17 Regression] trunk stopped warning on NULL write beside a casted-pointer call in ITC 199265 func_pointer.c:352 (draft)",
+   "kind": "regression",
+   "disposition": "drafting",
+   "blocks": 129005,
+   "affects": [
+    {
+     "suite": "itc",
+     "outcome": "FN",
+     "match": {
+      "expectations": [
+       {
+        "test": "199265-v1.0.0",
+        "expectation": "CWE-704:fail@func_pointer.c:351"
+       }
+      ]
+     },
+     "rationale": "TP in gcc10..gcc15 AND in system (GCC 16.2.1), FN in copr (20261113) and pristine (20261214): p = NULL at 349, then *p = fptr() writes through NULL at 352; expectation anchored at 351 (cast line) so credit came from a finding within +/-1. Trunk no longer emits that warning. Mechanism unverified - hypothesis: the same loop/merge loss family as PR 129579 (needs the -fno-analyzer-state-merge check; enode-purge param is the alternative); present as hypothesis until bisected.",
+     "expect": "fix restores the null-deref at func_pointer.c:352 and re-credits 704@351"
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "uninit-pointer-shape-gaps",
+   "summary": "uninitialized-pointer uses and uninit heap contents in 199319 are never detected; several expectations are also mis-anchored",
+   "kind": "bug",
+   "disposition": "drafting",
+   "affects": [
+    {
+     "suite": "itc",
+     "outcome": "FN",
+     "match": {
+      "expectations": [
+       {
+        "test": "199319-v1.0.0",
+        "expectation": "CWE-824:fail@uninit_pointer.c:182"
+       },
+       {
+        "test": "199319-v1.0.0",
+        "expectation": "CWE-824:fail@uninit_pointer.c:253"
+       },
+       {
+        "test": "199319-v1.0.0",
+        "expectation": "CWE-824:fail@uninit_pointer.c:351"
+       },
+       {
+        "test": "199319-v1.0.0",
+        "expectation": "CWE-824:fail@uninit_pointer.c:405"
+       },
+       {
+        "test": "199319-v1.0.0",
+        "expectation": "CWE-476:fail@uninit_pointer.c:278"
+       }
+      ]
+     },
+     "rationale": "four distinct never-detected shapes: reading an uninitialized pointer variable's value (buf used at 186 - expectation mis-anchored at 182 in the dead branch, delta 4, so even a correct warning at 186 would not score); partial loop initialization read in full (012: 5 of 10 floats written via alias, all 10 read - the never-detected sibling of the 109190/118702 loop-init family); write through an uninit pointer param (015, anchored in callee at 351, defect at the 357 call); uninitialized heap CONTENT (016: strcpy from malloc'ed-but-never-written strings, TP gcc10 only). 278 is a mis-anchored free (real construct at 276).",
+     "expect": "checker work on uninit-pointer-value reads and heap-content tracking; the anchoring problems (182/351/278) need disputes-overlay or convention handling, not analyzer work"
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "leak-via-alias-or-discarded-return",
+   "summary": "malloc-leak missed when the block is orphaned via a **alias overwrite in a loop or a return discarded by a wrong-signature call",
+   "kind": "bug",
+   "disposition": "drafting",
+   "affects": [
+    {
+     "suite": "itc",
+     "outcome": "FN",
+     "match": {
+      "expectations": [
+       {
+        "test": "199264-v1.0.0",
+        "expectation": "CWE-401:fail@free_null_pointer.c:489"
+       },
+       {
+        "test": "199265-v1.0.0",
+        "expectation": "CWE-401:fail@func_pointer.c:172"
+       }
+      ]
+     },
+     "rationale": "199264 013 overwrites *fp1 (alias of the outer pointer) each do-while iteration without freeing the previous block - a genuine leak even in the defect-free twin, so this transplanted expectation happens to coincide with a real defect; 199265 005 calls func_002 through a cast-to-void pointer so the returned malloc'ed doubleptr is dropped and leaks. Never detected in any column.",
+     "expect": "alias-sensitive leak tracking credits both sites"
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "itc-integer-overflow-underflow-unchecked",
+   "summary": "-fanalyzer has no integer overflow/underflow check; several ITC 'defects' are defined behavior (unsigned wrap, IEEE inf/subnormal)",
+   "kind": "suite-scope",
+   "disposition": "wontfile",
+   "affects": [
+    {
+     "suite": "itc",
+     "match": {
+      "tests": [
+       "199243-v1.0.0",
+       "199245-v1.0.0"
+      ]
+     },
+     "outcome": "FN",
+     "role": "optional",
+     "rationale": "CWE-190/191 arithmetic range errors: analyzer implements no INT-range check (juliet CWE-190 out-of-scope precedent). data_overflow_005-008 (unsigned wrap), _024/_025 and data_underflow_007/008 (float) are defined behavior per the standard.",
+     "expect": "No movement unless a CWE-190-style analyzer check is ever added; then these sites light up."
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "itc-narrowing-cast-precision-loss",
+   "summary": "CWE-197 constant truncation on assignment not checked by -fanalyzer (front-end -Wconversion territory)",
+   "kind": "suite-scope",
+   "disposition": "wontfile",
+   "affects": [
+    {
+     "suite": "itc",
+     "match": {
+      "tests": [
+       "199241-v1.0.0"
+      ]
+     },
+     "outcome": "FN",
+     "role": "optional",
+     "rationale": "All 19 sites are `small = large_constant` conversions; analyzer does not re-check conversions.",
+     "expect": "No movement; -Wconversion (front end) covers the sites if the harness ever scores non-analyzer rules."
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "itc-sign-conversion-unchecked",
+   "summary": "CWE-196 signed/unsigned conversion loss not checked by -fanalyzer (front-end -Wsign-conversion territory)",
+   "kind": "suite-scope",
+   "disposition": "wontfile",
+   "affects": [
+    {
+     "suite": "itc",
+     "match": {
+      "tests": [
+       "199305-v1.0.0"
+      ]
+     },
+     "outcome": "FN",
+     "role": "optional",
+     "rationale": "Sibling of itc-narrowing-cast-precision-loss; all 19 sites are implementation-defined sign-changing conversions.",
+     "expect": "No movement."
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "itc-pow-range-error-no-fp-modeling",
+   "summary": "pow() overflow/domain errors (inf/NaN) not modeled",
+   "kind": "suite-scope",
+   "disposition": "wontfile",
+   "affects": [
+    {
+     "suite": "itc",
+     "match": {
+      "tests": [
+       "199295-v1.0.0"
+      ]
+     },
+     "outcome": "FN",
+     "role": "optional",
+     "rationale": "20 CWE-189 sites where pow returns +/-inf; float range errors are defined behavior (errno/HUGE_VAL); analyzer has no FP range analysis.",
+     "expect": "No movement."
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "itc-pow-fp-variant-contradictory-expectations",
+   "summary": "Defect-free pow test carries kind=fail CWE-189 expectations at lines its own comments mark 'No ERROR'",
+   "kind": "harness-gap",
+   "disposition": "wontfile",
+   "affects": [
+    {
+     "suite": "itc",
+     "match": {
+      "expectations": [
+       {
+        "test": "199296-v1.0.0",
+        "expectation": "CWE-189:fail@pow_related_errors.c:302"
+       },
+       {
+        "test": "199296-v1.0.0",
+        "expectation": "CWE-189:fail@pow_related_errors.c:318"
+       },
+       {
+        "test": "199296-v1.0.0",
+        "expectation": "CWE-189:fail@pow_related_errors.c:362"
+       },
+       {
+        "test": "199296-v1.0.0",
+        "expectation": "CWE-189:fail@pow_related_errors.c:377"
+       },
+       {
+        "test": "199296-v1.0.0",
+        "expectation": "CWE-189:fail@pow_related_errors.c:467"
+       },
+       {
+        "test": "199296-v1.0.0",
+        "expectation": "CWE-189:fail@pow_related_errors.c:482"
+       }
+      ]
+     },
+     "outcome": "FN",
+     "role": "optional",
+     "rationale": "Benign pow calls (e.g. pow(100,-9)) in the FP-check file; in-file annotations say 'Tool should not detect'. A correct analyzer can never satisfy these.",
+     "expect": "Dispute/regenerate expectations; no analyzer movement."
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "itc-pow-tu-zero-findings",
+   "summary": "Both pow TUs emit zero findings, including no possible-null-dereference for unchecked malloc derefs that fire elsewhere",
+   "kind": "bug",
+   "disposition": "drafting",
+   "affects": [
+    {
+     "suite": "itc",
+     "match": {
+      "expectations": [
+       {
+        "test": "199295-v1.0.0",
+        "expectation": "CWE-476:fail@pow_related_errors.c:154"
+       },
+       {
+        "test": "199295-v1.0.0",
+        "expectation": "CWE-476:fail@pow_related_errors.c:157"
+       },
+       {
+        "test": "199296-v1.0.0",
+        "expectation": "CWE-476:fail@pow_related_errors.c:149"
+       }
+      ]
+     },
+     "outcome": "FN",
+     "role": "optional",
+     "rationale": "pow_related_errors_007 derefs two unchecked malloc results; the identical shape fires -Wanalyzer-possible-null-dereference in 199330@236 and 199234. Hypothesis (unverified): analysis budget exhausted before _007 due to bounded loops containing unknown-fn pow calls, suppressing all findings on both TUs.",
+     "expect": "Reproduce with plain -fanalyzer on the TU; if the budget hypothesis holds, a first-deref warning should appear at 199296:149 / 199295:154 (matching three of the four unmatched keys; @157 stays unmatched per single-diagnostic-per-path semantics)."
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "itc-shift-constant-lshift-missed",
+   "summary": "-Wanalyzer-shift-count-overflow fires for 'a >> 32' but not 'a << 32' with a literal count; detected in gcc11, regressed since",
+   "kind": "bug",
+   "disposition": "drafting",
+   "affects": [
+    {
+     "suite": "itc",
+     "match": {
+      "expectations": [
+       {
+        "test": "199231-v1.0.0",
+        "expectation": "CWE-1335:fail@bit_shift.c:21"
+       },
+       {
+        "test": "199231-v1.0.0",
+        "expectation": "CWE-1335:fail@bit_shift.c:45"
+       }
+      ]
+     },
+     "outcome": "FN",
+     "role": "optional",
+     "rationale": "Current check (region-model.cc:1123-1154) appears to cover literal out-of-range counts, yet 'a >> 32' (@81) fires and 'int/unsigned a << 32' (@21/@45) does not; both @21/@45 were TP in gcc11 only. Mechanism unverified (GIMPLE-level difference vs path coverage) - reproduce first.",
+     "expect": "gcc -fanalyzer on 'int f(int a){return a<<32;}' emits -Wanalyzer-shift-count-overflow; then @21/@45 match."
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "itc-shift-count-unmatchable-sites",
+   "summary": "Shift expectations that per-TU -fanalyzer cannot see: front-end-folded constants and unknown (rand) counts",
+   "kind": "suite-scope",
+   "disposition": "wontfile",
+   "affects": [
+    {
+     "suite": "itc",
+     "match": {
+      "expectations": [
+       {
+        "test": "199231-v1.0.0",
+        "expectation": "CWE-1335:fail@bit_shift.c:120"
+       },
+       {
+        "test": "199231-v1.0.0",
+        "expectation": "CWE-1335:fail@bit_shift.c:236"
+       }
+      ]
+     },
+     "outcome": "FN",
+     "role": "optional",
+     "rationale": "@236 '1 << 32' is a fully-constant expression hypothesized to be folded before the analyzer runs (front-end -Wshift-count-overflow territory, needs -Wextra). @120 uses a rand() count; the analyzer check requires a constant count svalue, and a 'possible' variant would fire on nearly every unknown shift (noise).",
+     "expect": "No movement; verify @236 folding via -fdump-tree-gimple if disputed."
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "itc-div-by-zero-initializer-global",
+   "summary": "Div-by-zero misses divisors whose zero derives from a global static initializer in a mainless TU",
+   "kind": "bug",
+   "disposition": "drafting",
+   "affects": [
+    {
+     "suite": "itc",
+     "match": {
+      "expectations": [
+       {
+        "test": "199329-v1.0.0",
+        "expectation": "CWE-369:fail@zero_division.c:58"
+       },
+       {
+        "test": "199329-v1.0.0",
+        "expectation": "CWE-369:fail@zero_division.c:92"
+       }
+      ]
+     },
+     "outcome": "FN",
+     "role": "optional",
+     "rationale": "region_model::get_initial_value_for_global uses DECL_INITIAL only on called_from_main_p paths; the analyzed zero_division TU has no main, so 'static int d=1; d--; %= d' and 'int g=0; p=&g; x / *p' see opaque INIT_VAL, never a constant. Control: @117 fires because its zero comes from an explicit store on the path.",
+     "expect": "A TU without main containing 'int g=0; int f(int x){return x/g;}' fires -Wanalyzer-div-by-zero; then @58/@92 match."
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "itc-div-by-unknown-divisor",
+   "summary": "Suite expects detection of division by an untracked rand() divisor",
+   "kind": "suite-scope",
+   "disposition": "wontfile",
+   "affects": [
+    {
+     "suite": "itc",
+     "match": {
+      "expectations": [
+       {
+        "test": "199329-v1.0.0",
+        "expectation": "CWE-369:fail@zero_division.c:153"
+       }
+      ]
+     },
+     "outcome": "FN",
+     "role": "optional",
+     "rationale": "-Wanalyzer-div-by-zero requires a provable zero (vr.zero_p at region-model.cc:1168); rand() yields an unknown value. Detection would need rand() treated as untrusted, adjacent to the taint-source question in PR 129555; a 'possible' variant would be noisy.",
+     "expect": "No movement; revisit if PR 129555's taint-source set grows."
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "itc-unchecked-malloc-deref-expectation-site",
+   "summary": "CWE-476 expectations at later derefs of an unchecked malloc'd pointer; analyzer warns only at the first deref per path",
+   "kind": "scoring-convention",
+   "disposition": "drafting",
+   "affects": [
+    {
+     "suite": "itc",
+     "match": {
+      "expectations": [
+       {
+        "test": "199329-v1.0.0",
+        "expectation": "CWE-476:fail@zero_division.c:239"
+       },
+       {
+        "test": "199329-v1.0.0",
+        "expectation": "CWE-476:fail@zero_division.c:249"
+       },
+       {
+        "test": "199330-v1.0.0",
+        "expectation": "CWE-476:fail@zero_division.c:240"
+       },
+       {
+        "test": "199330-v1.0.0",
+        "expectation": "CWE-476:fail@zero_division.c:250"
+       }
+      ]
+     },
+     "outcome": "FN",
+     "role": "optional",
+     "rationale": "The analyzer reports possible-null-dereference once per path at the first deref (235/236) and that path is diagnosed/terminated there; the non-null path proves later derefs (239/249, 240/250) safe, so those sites are structurally unreachable for warnings. 199329's div-by-zero@251 (event path [250,251]) misses the @249 expectation by 2 lines and is the wrong CWE.",
+     "expect": "No analyzer movement; scorer could credit the pointer's first-deref warning against subsequent deref sites of the same pointer."
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "itc-endless-loop-expectation-at-unreachable-exit",
+   "summary": "endless_loop expectations placed at the unreachable statement after each loop; analyzer detects all 9 loops 2-4 lines earlier",
+   "kind": "scoring-convention",
+   "disposition": "drafting",
+   "affects": [
+    {
+     "suite": "itc",
+     "match": {
+      "tests": [
+       "199259-v1.0.0"
+      ]
+     },
+     "outcome": "FN",
+     "role": "optional",
+     "rationale": "-Wanalyzer-infinite-loop fires at the loop header/body (24,39,57,72,93,109,131,148,166) with short paths; expectations sit at the post-loop 'ret = a;' lines (26,43,59,76,97,113,135,152,169), which the reported path can never reach. The in-file ERROR annotations are at the a++ lines and match several findings directly.",
+     "expect": "No analyzer movement; regenerate expectations from in-file annotations or widen the matcher."
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "itc-dead-store-unchecked",
+   "summary": "No analyzer check for dead stores / dead-branch assignments (CWE-561/563, lint class)",
+   "kind": "suite-scope",
+   "disposition": "wontfile",
+   "affects": [
+    {
+     "suite": "itc",
+     "match": {
+      "expectations": [
+       {
+        "test": "199271-v1.0.0",
+        "expectation": "CWE-563:fail@insign_code.c:24"
+       },
+       {
+        "test": "199321-v1.0.0",
+        "expectation": "CWE-561:fail@uninit_var.c:57"
+       },
+       {
+        "test": "199321-v1.0.0",
+        "expectation": "CWE-561:fail@uninit_var.c:59"
+       },
+       {
+        "test": "199322-v1.0.0",
+        "expectation": "CWE-561:fail@uninit_var.c:66"
+       },
+       {
+        "test": "199322-v1.0.0",
+        "expectation": "CWE-561:fail@uninit_var.c:68"
+       }
+      ]
+     },
+     "outcome": "FN",
+     "role": "optional",
+     "rationale": "Useless self-assignment and stores in dead branches; -fanalyzer has no dead-store/dead-branch check (front-end -Wunused-but-set-variable is the closest analog).",
+     "expect": "No movement."
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "itc-cross-tu-extern-type-mismatch",
+   "summary": "extern/definition type conflicts live in two TUs; single-TU -fanalyzer cannot see them",
+   "kind": "suite-scope",
+   "disposition": "wontfile",
+   "affects": [
+    {
+     "suite": "itc",
+     "match": {
+      "tests": [
+       "199273-v1.0.0"
+      ]
+     },
+     "outcome": "FN",
+     "role": "optional",
+     "rationale": "'extern int *glb_buf' (invalid_extern.c:20) vs 'int glb_buf[5]' (invalid_extern_1.c:13), and extern char* vs struct-pointer (:27). Needs LTO/whole-program analysis; expectations are at the extern declaration lines.",
+     "expect": "No movement unless an LTO analyzer mode exists."
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "itc-missing-return-covered-by-frontend",
+   "summary": "CWE-393 missing-return sites are exactly where default-on front-end -Wreturn-type fires",
+   "kind": "suite-scope",
+   "disposition": "wontfile",
+   "affects": [
+    {
+     "suite": "itc",
+     "match": {
+      "tests": [
+       "199287-v1.0.0"
+      ]
+     },
+     "outcome": "FN",
+     "role": "optional",
+     "rationale": "Four non-void functions falling off the end; expectations at the closing braces. -Wreturn-type (front end, enabled by default) reports there; the harness scores -Wanalyzer-* only. An analyzer model of the indeterminate return value would fire at the caller, still missing these sites.",
+     "expect": "No movement."
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "itc-static-zero-init-not-defect",
+   "summary": "Expectations flag use of zero-initialized statics as CWE-457; defined behavior per the standard",
+   "kind": "suite-scope",
+   "disposition": "wontfile",
+   "affects": [
+    {
+     "suite": "itc",
+     "match": {
+      "expectations": [
+       {
+        "test": "199321-v1.0.0",
+        "expectation": "CWE-457:fail@uninit_var.c:120"
+       },
+       {
+        "test": "199322-v1.0.0",
+        "expectation": "CWE-457:fail@uninit_var.c:140"
+       }
+      ]
+     },
+     "outcome": "FN",
+     "role": "optional",
+     "rationale": "'static int ret; ret -= a;' is well-defined (zero-initialized storage); 199322 is the defect-free file and its own comment says 'Tool should not detect this line'. Correct analyzer behavior contradicts the expectation.",
+     "expect": "Dispute; no analyzer movement."
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "excessive-allocation-size-constant",
+   "summary": "RFE: flag CWE-789 allocations of excessive *constant* size (ITC memory_allocation_failure)",
+   "kind": "rfe",
+   "disposition": "drafting",
+   "affects": [
+    {
+     "suite": "itc",
+     "match": {
+      "expectations": [
+       {
+        "test": "199283-v1.0.0",
+        "expectation": "CWE-789:fail@memory_allocation_failure.c:56"
+       },
+       {
+        "test": "199283-v1.0.0",
+        "expectation": "CWE-789:fail@memory_allocation_failure.c:75"
+       },
+       {
+        "test": "199283-v1.0.0",
+        "expectation": "CWE-789:fail@memory_allocation_failure.c:103"
+       },
+       {
+        "test": "199283-v1.0.0",
+        "expectation": "CWE-789:fail@memory_allocation_failure.c:122"
+       },
+       {
+        "test": "199283-v1.0.0",
+        "expectation": "CWE-789:fail@memory_allocation_failure.c:257"
+       },
+       {
+        "test": "199283-v1.0.0",
+        "expectation": "CWE-789:fail@memory_allocation_failure.c:641"
+       },
+       {
+        "test": "199283-v1.0.0",
+        "expectation": "CWE-789:fail@memory_allocation_failure.c:704"
+       }
+      ]
+     },
+     "outcome": "FN",
+     "rationale": "malloc(MAX_VAL*sizeof(long long)) etc. with known-constant ~4-34GB sizes; the analyzer's only size checks are taint-based (check_dynamic_size_for_taint, CWE-789) and allocation-size-above-max-object. A constant-size threshold check is a policy checker (a legal-but-doomed allocation). The 7 matched sibling sites (41,219,281,320,486) scored TP only via leaks/null-derefs at the same lines.",
+     "expect": "new check turns up to 7 FN into TP; noise policy must be settled (cf. 129555's taint-based juliet block)"
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "pass-line-path-crossing",
+   "summary": "a true positive's long event path crosses an unrelated pass line in another function",
+   "kind": "scoring-convention",
+   "disposition": "drafting",
+   "affects": [
+    {
+     "suite": "itc",
+     "match": {
+      "expectations": [
+       {
+        "test": "199276-v1.0.0",
+        "expectation": "CWE-416:pass@invalid_memory_access.c:415"
+       },
+       {
+        "test": "199276-v1.0.0",
+        "expectation": "CWE-416:pass@invalid_memory_access.c:515"
+       }
+      ]
+     },
+     "outcome": "FP",
+     "rationale": "-Wanalyzer-use-of-uninitialized-value@633 and -Wanalyzer-malloc-leak@538 are TPs under CWE-476:fail@632 and CWE-401:fail@538, but their event paths (which run through the vflag-gated main dispatch, lines 674-718) pass through 415 and 515 - CWE-416 pass lines in *other functions* - so path+1 scores them FP. Paths this long make almost any pass line hittable.",
+     "expect": "restricting path hits to the expectation's function (or capping path length) removes 2 FP; may slightly reduce cross-function TP credit elsewhere"
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "infeasible-loop-path-fp",
+   "summary": "good twins: analyzer explores loop-body paths contradicting the loop bound (i==10 inside for(i<10); a==5 inside while(a<2))",
+   "kind": "bug",
+   "disposition": "drafting",
+   "affects": [
+    {
+     "suite": "itc",
+     "match": {
+      "expectations": [
+       {
+        "test": "199254-v1.0.0",
+        "expectation": "CWE-415:pass@double_free.c:40"
+       },
+       {
+        "test": "199262-v1.0.0",
+        "expectation": "CWE-590:pass@free_nondynamic_allocated_memory.c:187"
+       }
+      ]
+     },
+     "outcome": "FP",
+     "rationale": "199254 double_free_002 frees inside if(i==10) under for(i=0;i<10;i++) then again at 40 -> -Wanalyzer-double-free@40; 199262 _012 frees a string literal inside if(a==5) under while(a<b),a:0..2 -> -Wanalyzer-free-of-non-heap@187. Both TN in gcc10, FP in gcc11+. Hypothesis (unverified): loop-exit/merge states make the induction variable unknown, so the contradicting in-body condition becomes feasible. Same finding incidentally credits CWE-561:fail@187 (property-agnostic match).",
+     "expect": "path-feasibility fix (tie in-body conditions to the widened bound) removes 2 FP; verify with -fno-analyzer-state-merge / reduced repro before filing"
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "itc-loop-state-loss",
+   "summary": "maybe-null state written in/around loops is lost: one confirmed GCC 17 regression + 16 never-detected siblings",
+   "kind": "regression",
+   "disposition": "drafting",
+   "affects": [
+    {
+     "suite": "itc",
+     "match": {
+      "expectations": [
+       {
+        "test": "199318-v1.0.0",
+        "expectation": "CWE-476:fail@uninit_memory_access.c:121"
+       }
+      ]
+     },
+     "outcome": "FN",
+     "role": "CONFIRMED regression: 199318@121 (*dst='\\0' after a copy loop) was TP in gcc12-gcc15 and system 16.2.1, FN in copr+pristine - loop-exit write lost, loop-body write at 117 still found. Hypothesis siblings (verify with -fno-analyzer-state-merge; tighten to expectations at seeding): 199283@332,335,337,343 (arr_gbl derefs in a do-while, pre-loop deref at 329 also missed), @494,499 (dptr[1] after dptr[i]=malloc loop); 199284@342,345,347 (same _010 loop; pre-loop deref at 339 found); 199318@381,383 (s1->dummy[i] in loop / memcpy after loop; s1->int_a@376 found), @460 (p[i]+j in loop), @241 (gbl[i][j] after gbl[i]=malloc loop - element deref, base deref at 235 found); 199276@214 (ptr[i]=NULL store through maybe-null base in loop; element read at 212 found); 199285@455 and 199286@462 (gbl[i][j] after gbl[i]=malloc loop)",
+     "rationale": "the recurring contrast is first-deref-found / loop-or-post-loop-deref-missed in the same function: loop-head merging (PR 129579 family) or symbolic-index widening drops the maybe-null binding of elements and loop-carried pointers.",
+     "expect": "129579 fix (or -fno-analyzer-state-merge) restores @121 immediately; the siblings need per-site verification before riding on this entry"
+    }
+   ],
+   "blocks": "state-merge-followups"
+  },
+  {
+   "id": null,
+   "name": "infinite-loop-evolving-state",
+   "summary": "-Wanalyzer-infinite-loop never fires when the loop body mutates state (allocating loops)",
+   "kind": "rfe",
+   "disposition": "drafting",
+   "affects": [
+    {
+     "suite": "itc",
+     "match": {
+      "expectations": [
+       {
+        "test": "199283-v1.0.0",
+        "expectation": "CWE-835:fail@memory_allocation_failure.c:39"
+       },
+       {
+        "test": "199283-v1.0.0",
+        "expectation": "CWE-835:fail@memory_allocation_failure.c:322"
+       },
+       {
+        "test": "199285-v1.0.0",
+        "expectation": "CWE-835:fail@memory_leak.c:23"
+       }
+      ]
+     },
+     "outcome": "FN",
+     "rationale": "for(i=0;;i++) and do{}while(i<=MAX_VAL) loops that calloc/malloc each iteration: the loop-head state never repeats (buf/gbl changes), so the identical-state condition behind the infinite-loop checker never holds; 322 additionally needs wraparound reasoning. Distinct from the `infinite-loop-loss` regression draft (199313): these were never detected in any column.",
+     "expect": "a widening/summary-based loop checker turns 3 FN into TP; overlaps the 108432 loop-analysis RFE family"
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "itc-leak-anchoring",
+   "summary": "leaks ARE detected (at closing brace / last-drop site) but expectations pin the orphaning store or function end",
+   "kind": "scoring-convention",
+   "disposition": "drafting",
+   "affects": [
+    {
+     "suite": "itc",
+     "match": {
+      "expectations": [
+       {
+        "test": "199285-v1.0.0",
+        "expectation": "CWE-401:fail@memory_leak.c:215"
+       },
+       {
+        "test": "199285-v1.0.0",
+        "expectation": "CWE-401:fail@memory_leak.c:231"
+       },
+       {
+        "test": "199285-v1.0.0",
+        "expectation": "CWE-401:fail@memory_leak.c:530"
+       }
+      ]
+     },
+     "outcome": "FN",
+     "rationale": "leak@219 (path 209,212,219), leak@236 (path 225,228,236) and leak@526 (path ...521,526) fire for the very allocations the expectations describe, but the expectation lines are the alias/orphan stores p=ptr (215), p=(int*)ptr (231) and the function end (530); the event paths skip those lines, so path+1 cannot bridge - exactly the juliet closing-brace-vs-FLAW-comment shape.",
+     "expect": "accepting the orphaning store or function end as alternative leak sites (or function-extent matching) credits 3 already-made detections"
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "container-elements-leak",
+   "summary": "elements of a malloc'd array of pointers are never reported leaked when the container is freed",
+   "kind": "bug",
+   "disposition": "drafting",
+   "affects": [
+    {
+     "suite": "itc",
+     "match": {
+      "expectations": [
+       {
+        "test": "199285-v1.0.0",
+        "expectation": "CWE-401:fail@memory_leak.c:55"
+       }
+      ]
+     },
+     "outcome": "FN",
+     "rationale": "memory_leak_002: five ptr[i]=malloc(5) then free(ptr) at 55 - the elements become unreachable; GCC explores the function (possible-null-deref@46/@52 fire) but no -Wanalyzer-malloc-leak. Contrast leak@526 in _018, where elements leak when the *global* container is freed - so the gap is specific to the local/parameter container shape.",
+     "expect": "leak check over element regions of a freed container turns this FN into TP"
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "itc-dead-code-scope",
+   "summary": "ITC CWE-561 fail expectations on unreachable statements (pointer and resource categories) - no analyzer checker by design",
+   "kind": "suite-scope",
+   "disposition": "wontfile",
+   "affects": [
+    {
+     "suite": "itc",
+     "outcome": "FN",
+     "match": {
+      "expectations": [
+       {
+        "test": "199237-v1.0.0",
+        "expectation": "CWE-561:fail@cmp_funcadr.c:28"
+       },
+       {
+        "test": "199237-v1.0.0",
+        "expectation": "CWE-561:fail@cmp_funcadr.c:50"
+       },
+       {
+        "test": "199238-v1.0.0",
+        "expectation": "CWE-561:fail@cmp_funcadr.c:27"
+       },
+       {
+        "test": "199264-v1.0.0",
+        "expectation": "CWE-561:fail@free_null_pointer.c:133"
+       },
+       {
+        "test": "199264-v1.0.0",
+        "expectation": "CWE-561:fail@free_null_pointer.c:204"
+       },
+       {
+        "test": "199264-v1.0.0",
+        "expectation": "CWE-561:fail@free_null_pointer.c:375"
+       },
+       {
+        "test": "199264-v1.0.0",
+        "expectation": "CWE-561:fail@free_null_pointer.c:381"
+       },
+       {
+        "test": "199264-v1.0.0",
+        "expectation": "CWE-561:fail@free_null_pointer.c:386"
+       },
+       {
+        "test": "199264-v1.0.0",
+        "expectation": "CWE-561:fail@free_null_pointer.c:403"
+       },
+       {
+        "test": "199264-v1.0.0",
+        "expectation": "CWE-561:fail@free_null_pointer.c:409"
+       },
+       {
+        "test": "199264-v1.0.0",
+        "expectation": "CWE-561:fail@free_null_pointer.c:414"
+       },
+       {
+        "test": "199264-v1.0.0",
+        "expectation": "CWE-561:fail@free_null_pointer.c:440"
+       },
+       {
+        "test": "199265-v1.0.0",
+        "expectation": "CWE-561:fail@func_pointer.c:314"
+       },
+       {
+        "test": "199266-v1.0.0",
+        "expectation": "CWE-561:fail@func_pointer.c:324"
+       },
+       {
+        "test": "199266-v1.0.0",
+        "expectation": "CWE-561:fail@func_pointer.c:353"
+       },
+       {
+        "test": "199289-v1.0.0",
+        "expectation": "CWE-561:fail@null_pointer.c:282"
+       },
+       {
+        "test": "199289-v1.0.0",
+        "expectation": "CWE-561:fail@null_pointer.c:300"
+       },
+       {
+        "test": "199290-v1.0.0",
+        "expectation": "CWE-561:fail@null_pointer.c:303"
+       },
+       {
+        "test": "199327-v1.0.0",
+        "expectation": "CWE-561:fail@wrong_arguments_func_pointer.c:521"
+       },
+       {
+        "test": "199328-v1.0.0",
+        "expectation": "CWE-561:fail@wrong_arguments_func_pointer.c:518"
+       },
+       {
+        "test": "199254-v1.0.0",
+        "expectation": "CWE-561:fail@double_free.c:101"
+       },
+       {
+        "test": "199254-v1.0.0",
+        "expectation": "CWE-561:fail@double_free.c:117"
+       },
+       {
+        "test": "199262-v1.0.0",
+        "expectation": "CWE-561:fail@free_nondynamic_allocated_memory.c:23"
+       },
+       {
+        "test": "199262-v1.0.0",
+        "expectation": "CWE-561:fail@free_nondynamic_allocated_memory.c:35"
+       },
+       {
+        "test": "199262-v1.0.0",
+        "expectation": "CWE-561:fail@free_nondynamic_allocated_memory.c:61"
+       },
+       {
+        "test": "199262-v1.0.0",
+        "expectation": "CWE-561:fail@free_nondynamic_allocated_memory.c:114"
+       },
+       {
+        "test": "199262-v1.0.0",
+        "expectation": "CWE-561:fail@free_nondynamic_allocated_memory.c:127"
+       },
+       {
+        "test": "199262-v1.0.0",
+        "expectation": "CWE-561:fail@free_nondynamic_allocated_memory.c:140"
+       },
+       {
+        "test": "199262-v1.0.0",
+        "expectation": "CWE-561:fail@free_nondynamic_allocated_memory.c:169"
+       },
+       {
+        "test": "199276-v1.0.0",
+        "expectation": "CWE-561:fail@invalid_memory_access.c:33"
+       },
+       {
+        "test": "199276-v1.0.0",
+        "expectation": "CWE-561:fail@invalid_memory_access.c:37"
+       },
+       {
+        "test": "199283-v1.0.0",
+        "expectation": "CWE-561:fail@memory_allocation_failure.c:335"
+       },
+       {
+        "test": "199283-v1.0.0",
+        "expectation": "CWE-476:fail@memory_allocation_failure.c:335"
+       },
+       {
+        "test": "199283-v1.0.0",
+        "expectation": "CWE-561:fail@memory_allocation_failure.c:576"
+       },
+       {
+        "test": "199283-v1.0.0",
+        "expectation": "CWE-561:fail@memory_allocation_failure.c:597"
+       },
+       {
+        "test": "199283-v1.0.0",
+        "expectation": "CWE-561:fail@memory_allocation_failure.c:610"
+       },
+       {
+        "test": "199283-v1.0.0",
+        "expectation": "CWE-561:fail@memory_allocation_failure.c:696"
+       },
+       {
+        "test": "199284-v1.0.0",
+        "expectation": "CWE-476:fail@memory_allocation_failure.c:345"
+       },
+       {
+        "test": "199284-v1.0.0",
+        "expectation": "CWE-561:fail@memory_allocation_failure.c:345"
+       },
+       {
+        "test": "199284-v1.0.0",
+        "expectation": "CWE-561:fail@memory_allocation_failure.c:593"
+       },
+       {
+        "test": "199284-v1.0.0",
+        "expectation": "CWE-561:fail@memory_allocation_failure.c:614"
+       },
+       {
+        "test": "199284-v1.0.0",
+        "expectation": "CWE-561:fail@memory_allocation_failure.c:627"
+       },
+       {
+        "test": "199284-v1.0.0",
+        "expectation": "CWE-561:fail@memory_allocation_failure.c:713"
+       },
+       {
+        "test": "199285-v1.0.0",
+        "expectation": "CWE-561:fail@memory_leak.c:199"
+       },
+       {
+        "test": "199285-v1.0.0",
+        "expectation": "CWE-561:fail@memory_leak.c:467"
+       },
+       {
+        "test": "199286-v1.0.0",
+        "expectation": "CWE-561:fail@memory_leak.c:474"
+       },
+       {
+        "test": "199318-v1.0.0",
+        "expectation": "CWE-561:fail@uninit_memory_access.c:413"
+       },
+       {
+        "test": "199318-v1.0.0",
+        "expectation": "CWE-561:fail@uninit_memory_access.c:419"
+       },
+       {
+        "test": "199318-v1.0.0",
+        "expectation": "CWE-561:fail@uninit_memory_access.c:424"
+       }
+      ]
+     },
+     "rationale": "every site is mechanically unreachable: constant-flag conditions, always-false function-address comparisons, goto-skipped blocks, switch on a constant, post-infinite-loop code, if(0)/while(0) folded at CFG build. Same class as the juliet dead-code decision; -Wunreachable-code territory, no CWE tag.",
+     "expect": "OUT_OF_SCOPE or disputes removes these FN; no analyzer work can score them"
+    }
+   ],
+   "notes": "Merged from the pointer (21 sites) and resource (27 sites) agents' proposals; the inappropriate-code agent's 41 CWE-561 sites sit inside the category-level itc-inappropriate-code-scope entry."
+  },
+  {
+   "id": null,
+   "name": "itc-numeric-truncation-scope",
+   "summary": "CWE-197/CWE-190 expectations on implementation-defined narrowing (resource category) - no checker, not UB",
+   "kind": "suite-scope",
+   "disposition": "wontfile",
+   "affects": [
+    {
+     "suite": "itc",
+     "outcome": "FN",
+     "match": {
+      "expectations": [
+       {
+        "test": "199283-v1.0.0",
+        "expectation": "CWE-789:fail@memory_allocation_failure.c:56"
+       },
+       {
+        "test": "199283-v1.0.0",
+        "expectation": "CWE-197:fail@memory_allocation_failure.c:56"
+       },
+       {
+        "test": "199283-v1.0.0",
+        "expectation": "CWE-789:fail@memory_allocation_failure.c:75"
+       },
+       {
+        "test": "199283-v1.0.0",
+        "expectation": "CWE-197:fail@memory_allocation_failure.c:75"
+       },
+       {
+        "test": "199283-v1.0.0",
+        "expectation": "CWE-789:fail@memory_allocation_failure.c:103"
+       },
+       {
+        "test": "199283-v1.0.0",
+        "expectation": "CWE-197:fail@memory_allocation_failure.c:103"
+       },
+       {
+        "test": "199283-v1.0.0",
+        "expectation": "CWE-197:fail@memory_allocation_failure.c:214"
+       },
+       {
+        "test": "199283-v1.0.0",
+        "expectation": "CWE-789:fail@memory_allocation_failure.c:257"
+       },
+       {
+        "test": "199283-v1.0.0",
+        "expectation": "CWE-197:fail@memory_allocation_failure.c:257"
+       },
+       {
+        "test": "199283-v1.0.0",
+        "expectation": "CWE-197:fail@memory_allocation_failure.c:261"
+       },
+       {
+        "test": "199283-v1.0.0",
+        "expectation": "CWE-197:fail@memory_allocation_failure.c:522"
+       },
+       {
+        "test": "199283-v1.0.0",
+        "expectation": "CWE-197:fail@memory_allocation_failure.c:635"
+       },
+       {
+        "test": "199283-v1.0.0",
+        "expectation": "CWE-190:fail@memory_allocation_failure.c:39"
+       },
+       {
+        "test": "199283-v1.0.0",
+        "expectation": "CWE-835:fail@memory_allocation_failure.c:39"
+       },
+       {
+        "test": "199285-v1.0.0",
+        "expectation": "CWE-197:fail@memory_leak.c:232"
+       },
+       {
+        "test": "199285-v1.0.0",
+        "expectation": "CWE-835:fail@memory_leak.c:23"
+       },
+       {
+        "test": "199285-v1.0.0",
+        "expectation": "CWE-190:fail@memory_leak.c:23"
+       },
+       {
+        "test": "199286-v1.0.0",
+        "expectation": "CWE-197:fail@memory_leak.c:235"
+       }
+      ]
+     },
+     "role": "sizes like func-returning-UINT_MAX stored in int then multiplied into malloc sizes, and 1.5 assigned to int: implementation-defined narrowing, not UB; parallel to the juliet integer-overflow-underflow-scope entry",
+     "rationale": "resource-category sites; the numerical-category truncation sites sit in itc-narrowing-cast-precision-loss and itc-sign-conversion-unchecked",
+     "expect": "OUT_OF_SCOPE decision removes 12 FN"
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "itc-manifest-self-collisions",
+   "summary": "manifest asserts fail(CWE-X) and pass(CWE-Y) at the same/adjacent line; any TP unavoidably scores FP",
+   "kind": "harness-gap",
+   "disposition": "wontfile",
+   "affects": [
+    {
+     "suite": "itc",
+     "outcome": "FP",
+     "match": {
+      "expectations": [
+       {
+        "test": "199262-v1.0.0",
+        "expectation": "CWE-590:pass@free_nondynamic_allocated_memory.c:209"
+       },
+       {
+        "test": "199276-v1.0.0",
+        "expectation": "CWE-416:pass@invalid_memory_access.c:212"
+       },
+       {
+        "test": "199276-v1.0.0",
+        "expectation": "CWE-416:pass@invalid_memory_access.c:274"
+       },
+       {
+        "test": "199276-v1.0.0",
+        "expectation": "CWE-416:pass@invalid_memory_access.c:299"
+       },
+       {
+        "test": "199276-v1.0.0",
+        "expectation": "CWE-416:pass@invalid_memory_access.c:633"
+       },
+       {
+        "test": "199286-v1.0.0",
+        "expectation": "CWE-401:pass@memory_leak.c:76"
+       },
+       {
+        "test": "199286-v1.0.0",
+        "expectation": "CWE-401:pass@memory_leak.c:431"
+       },
+       {
+        "test": "199318-v1.0.0",
+        "expectation": "CWE-457:pass@uninit_memory_access.c:75"
+       },
+       {
+        "test": "199318-v1.0.0",
+        "expectation": "CWE-457:pass@uninit_memory_access.c:129"
+       }
+      ]
+     },
+     "role": "the 9 FP are kind-2 property collisions (co-located fail/pass expectations; the finding is a true positive under the fail expectation)",
+     "rationale": "same family as the six open 199284 CWE-789 disputes; the matcher ignores CWE at a location (scoring.py:292-313), so the collision is structural",
+     "expect": "dispute overlay excludes these from scoring; precision rises with no analyzer change"
+    },
+    {
+     "suite": "itc",
+     "outcome": "FN",
+     "match": {
+      "expectations": [
+       {
+        "test": "199284-v1.0.0",
+        "expectation": "CWE-789:fail@memory_allocation_failure.c:721"
+       }
+      ]
+     },
+     "role": "stale ground truth, not a collision",
+     "rationale": "the good twin reduced MAX_VAL_4 to 10 (40-byte malloc) but the fail expectation survived",
+     "expect": "dispute; no analyzer movement"
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "maybe-null-via-callee-or-global",
+   "summary": "possible-null-deref missed when the maybe-null pointer is a global written in a callee (or has an interprocedural size expression)",
+   "kind": "bug",
+   "disposition": "drafting",
+   "affects": [
+    {
+     "suite": "itc",
+     "outcome": "FN",
+     "match": {
+      "expectations": [
+       {
+        "test": "199276-v1.0.0",
+        "expectation": "CWE-476:fail@invalid_memory_access.c:574"
+       },
+       {
+        "test": "199283-v1.0.0",
+        "expectation": "CWE-476:fail@memory_allocation_failure.c:199"
+       },
+       {
+        "test": "199283-v1.0.0",
+        "expectation": "CWE-476:fail@memory_allocation_failure.c:329"
+       },
+       {
+        "test": "199283-v1.0.0",
+        "expectation": "CWE-476:fail@memory_allocation_failure.c:396"
+       },
+       {
+        "test": "199283-v1.0.0",
+        "expectation": "CWE-476:fail@memory_allocation_failure.c:398"
+       },
+       {
+        "test": "199283-v1.0.0",
+        "expectation": "CWE-476:fail@memory_allocation_failure.c:657"
+       },
+       {
+        "test": "199283-v1.0.0",
+        "expectation": "CWE-476:fail@memory_allocation_failure.c:706"
+       },
+       {
+        "test": "199283-v1.0.0",
+        "expectation": "CWE-121:fail@memory_allocation_failure.c:222"
+       },
+       {
+        "test": "199284-v1.0.0",
+        "expectation": "CWE-476:fail@memory_allocation_failure.c:202"
+       },
+       {
+        "test": "199284-v1.0.0",
+        "expectation": "CWE-476:fail@memory_allocation_failure.c:353"
+       },
+       {
+        "test": "199284-v1.0.0",
+        "expectation": "CWE-476:fail@memory_allocation_failure.c:405"
+       },
+       {
+        "test": "199284-v1.0.0",
+        "expectation": "CWE-476:fail@memory_allocation_failure.c:407"
+       },
+       {
+        "test": "199284-v1.0.0",
+        "expectation": "CWE-476:fail@memory_allocation_failure.c:723"
+       },
+       {
+        "test": "199318-v1.0.0",
+        "expectation": "CWE-476:fail@uninit_memory_access.c:260"
+       },
+       {
+        "test": "199318-v1.0.0",
+        "expectation": "CWE-476:fail@uninit_memory_access.c:262"
+       }
+      ]
+     },
+     "rationale": "hypothesis, not yet verified: the analyzer explores the callee and warns on in-callee derefs, but the caller's post-call state for the global loses the maybe-null binding. Needs a reduced repro before filing; could also be enode-budget (cf. enode-purge draft).",
+     "expect": "fix lights up ~15 sites across 4 tests; first step is a reduced repro per shape, then check --param analyzer-max-enodes-per-program-point=2"
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "array-of-pointers-indirection",
+   "summary": "possible-null not tracked through arrays of pointers (local initializer lists and callee-populated int** out-params)",
+   "kind": "bug",
+   "disposition": "drafting",
+   "affects": [
+    {
+     "suite": "itc",
+     "outcome": "FN",
+     "match": {
+      "expectations": [
+       {
+        "test": "199262-v1.0.0",
+        "expectation": "CWE-476:fail@free_nondynamic_allocated_memory.c:81"
+       },
+       {
+        "test": "199276-v1.0.0",
+        "expectation": "CWE-476:fail@invalid_memory_access.c:182"
+       },
+       {
+        "test": "199283-v1.0.0",
+        "expectation": "CWE-825:fail@memory_allocation_failure.c:442"
+       },
+       {
+        "test": "199283-v1.0.0",
+        "expectation": "CWE-825:fail@memory_allocation_failure.c:447"
+       },
+       {
+        "test": "199284-v1.0.0",
+        "expectation": "CWE-825:fail@memory_allocation_failure.c:451"
+       },
+       {
+        "test": "199284-v1.0.0",
+        "expectation": "CWE-825:fail@memory_allocation_failure.c:456"
+       }
+      ]
+     },
+     "rationale": "two shapes of the same gap: after a loop merges the index, *pbuf[i] resolves to an unknown element and per-element null-ness is lost; and writes through a callee's pointer-parameter array are not reflected at the caller's deref site. Needs reduced repros.",
+     "expect": "fixing element-resolution and param-array state transfer turns up to 6 FN into TP"
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "free-of-maybe-null-policy",
+   "summary": "ITC counts free(maybe-null) as CWE-476; free(NULL) is legal so GCC is deliberately silent",
+   "kind": "suite-scope",
+   "disposition": "wontfile",
+   "affects": [
+    {
+     "suite": "itc",
+     "outcome": "FN",
+     "match": {
+      "expectations": [
+       {
+        "test": "199283-v1.0.0",
+        "expectation": "CWE-476:fail@memory_allocation_failure.c:83"
+       },
+       {
+        "test": "199283-v1.0.0",
+        "expectation": "CWE-476:fail@memory_allocation_failure.c:201"
+       },
+       {
+        "test": "199283-v1.0.0",
+        "expectation": "CWE-476:fail@memory_allocation_failure.c:509"
+       },
+       {
+        "test": "199284-v1.0.0",
+        "expectation": "CWE-476:fail@memory_allocation_failure.c:85"
+       },
+       {
+        "test": "199284-v1.0.0",
+        "expectation": "CWE-476:fail@memory_allocation_failure.c:204"
+       },
+       {
+        "test": "199286-v1.0.0",
+        "expectation": "CWE-476:fail@memory_leak.c:55"
+       },
+       {
+        "test": "199286-v1.0.0",
+        "expectation": "CWE-476:fail@memory_leak.c:101"
+       },
+       {
+        "test": "199286-v1.0.0",
+        "expectation": "CWE-476:fail@memory_leak.c:531"
+       }
+      ]
+     },
+     "rationale": "the manifest demands a null-check-before-free warning; kf_free accepts NULL per C99, so no analyzer warning is correct",
+     "expect": "dispute overlay excludes 8 FN; a policy checker would score them but would be noise"
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "itc-inappropriate-code-scope",
+   "summary": "suite-scope decision: ITC 'Inappropriate code' code-quality CWEs (dead code, unused var, block delimitation, redundant conditions, mislabeled 562/672)",
+   "kind": "suite-scope",
+   "disposition": "drafting",
+   "affects": [
+    {
+     "suite": "itc",
+     "match": {
+      "categories": [
+       "Inappropriate code"
+      ]
+     },
+     "outcome": "FN",
+     "role": "covers 81 of the category's 97: all CWE-561 (41: dead_code.c x13, conflicting_cond.c bodies x9, function_return_value_unchecked.c dead branches x19 across 199267/199268), CWE-563 unused_var.c x7, CWE-483 improper_termination_of_block.c x3 (199269:22,38,52), CWE-398 redundant_cond.c x14 (199301, all sites), CWE-562 x4 + CWE-672 x2 (199267/199268 'return u1;' by value and a struct-field check -- ground-truth mislabels), and the 10 CWE-252 unchecked-user-function returns (199267:48,69,86,116,171,211,238,256,294,430). Excludes the 10 contradictory-condition CWE-398 (draft 3) and 6 CWE-252 stdio sites (draft 2).",
+     "rationale": "same territory juliet already excludes (OUT_OF_SCOPE: Unused Variable, Poor Code Quality, Incorrect Block Delimitation; dead-code-scope entry): CWE-561 code is unreachable -- if(0)/while(0) folded at CFG build, variable-constant branches pruned by path feasibility with no reporter; redundant_cond conditions are subsumed but REACHABLE, i.e. correct code, no defect; CWE-562 'return u1;' returns a struct by value (flagging it would be an FP -- unsatisfiable ground truth; contrast real 105888 shapes); CWE-672 labels a conditional field-check of a by-value struct, no resource is released; unchecked returns of arbitrary user functions have no semantics to check (gcc needs warn_unused_result annotations, -Wunused_result territory).",
+     "expect": "decision: move to OUT_OF_SCOPE, removing 81 ITC FN (94 zero-findings live almost entirely here). Alternative for the 41 CWE-561: constant-condition-checker (draft 3) could credit them only if its diagnostics' event paths reach the dead successor."
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "unchecked-stdio-return-value",
+   "summary": "RFE: complain when the return value of a modeled stdio output call is discarded (CWE-252)",
+   "kind": "rfe",
+   "disposition": "drafting",
+   "affects": [
+    {
+     "suite": "itc",
+     "match": {
+      "expectations": [
+       {
+        "test": "199267-v1.0.0",
+        "expectation": "CWE-252:fail@function_return_value_unchecked.c:310"
+       },
+       {
+        "test": "199267-v1.0.0",
+        "expectation": "CWE-252:fail@function_return_value_unchecked.c:334"
+       },
+       {
+        "test": "199267-v1.0.0",
+        "expectation": "CWE-252:fail@function_return_value_unchecked.c:346"
+       },
+       {
+        "test": "199267-v1.0.0",
+        "expectation": "CWE-252:fail@function_return_value_unchecked.c:364"
+       },
+       {
+        "test": "199267-v1.0.0",
+        "expectation": "CWE-252:fail@function_return_value_unchecked.c:377"
+       },
+       {
+        "test": "199267-v1.0.0",
+        "expectation": "CWE-252:fail@function_return_value_unchecked.c:391"
+       }
+      ]
+     },
+     "outcome": "FN",
+     "rationale": "fprintf, snprintf, fputc, fputs, putchar, puts returns discarded. The analyzer already has the fd-use-without-check CWE-252 taxon decision for fd read/write/close; these stdio sinks are kf-modeled error-returning calls but no checker tests their result. Sibling: 199268 (defect-free) marks the same calls kind:pass when checked, so the checker has a built-in FP control in-suite.",
+     "expect": "new checker turns these 6 FN into TP; the other 10 CWE-252 sites (user functions, draft 1) do not move."
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "unknown-index-possible-oob",
+   "summary": "RFE: warn on array access with an unconstrained index through a known-extent buffer (possible OOB)",
+   "kind": "rfe",
+   "disposition": "drafting",
+   "affects": [
+    {
+     "suite": "itc",
+     "outcome": "FN",
+     "match": {
+      "expectations": [
+       {
+        "test": "199292-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:22"
+       },
+       {
+        "test": "199292-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:33"
+       },
+       {
+        "test": "199292-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:45"
+       },
+       {
+        "test": "199292-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:56"
+       },
+       {
+        "test": "199292-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:67"
+       },
+       {
+        "test": "199292-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:78"
+       },
+       {
+        "test": "199292-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:89"
+       },
+       {
+        "test": "199292-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:100"
+       },
+       {
+        "test": "199292-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:111"
+       },
+       {
+        "test": "199292-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:143"
+       },
+       {
+        "test": "199292-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:171"
+       },
+       {
+        "test": "199292-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:184"
+       },
+       {
+        "test": "199292-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:196"
+       },
+       {
+        "test": "199292-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:208"
+       },
+       {
+        "test": "199292-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:224"
+       },
+       {
+        "test": "199292-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:252"
+       },
+       {
+        "test": "199292-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:266"
+       },
+       {
+        "test": "199292-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:282"
+       },
+       {
+        "test": "199292-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:295"
+       },
+       {
+        "test": "199292-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:308"
+       },
+       {
+        "test": "199292-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:322"
+       },
+       {
+        "test": "199292-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:335"
+       },
+       {
+        "test": "199292-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:348"
+       },
+       {
+        "test": "199292-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:361"
+       },
+       {
+        "test": "199292-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:374"
+       },
+       {
+        "test": "199292-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:389"
+       },
+       {
+        "test": "199292-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:404"
+       },
+       {
+        "test": "199292-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:564"
+       },
+       {
+        "test": "199292-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:583"
+       },
+       {
+        "test": "199292-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:695"
+       },
+       {
+        "test": "199292-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:713"
+       },
+       {
+        "test": "199292-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:739"
+       },
+       {
+        "test": "199292-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:752"
+       },
+       {
+        "test": "199291-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:572"
+       },
+       {
+        "test": "199291-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:591"
+       },
+       {
+        "test": "199291-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:633"
+       },
+       {
+        "test": "199291-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:649"
+       },
+       {
+        "test": "199291-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:665"
+       },
+       {
+        "test": "199291-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:696"
+       },
+       {
+        "test": "199291-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:182"
+       },
+       {
+        "test": "199291-v1.0.0",
+        "expectation": "CWE-121:fail@overrun_st.c:443"
+       }
+      ]
+     },
+     "rationale": "sink = buf[idx] where idx is an unconstrained extern global, or index = rand(): the access may be in bounds, so -Wanalyzer-out-of-bounds (which requires proof) correctly stays silent, and -Wanalyzer-tainted-array-index needs a taint source an extern global / rand() is not. ITC's own manifest declares the 199292 sites 'coincidental weaknesses' in its defect-free file. FP-risky: 129006 shows this family's sensitivity.",
+     "expect": "a possible-OOB checker (unknown index vs known extents) turns up to 41 FN into TP; the 6 199291 sink lines currently sit 7 lines from matched findings -- an anchoring near-miss a sink-inclusive event path would also fix"
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "write-what-where-tainted-pointer",
+   "blocks": "taint-sink-checks",
+   "summary": "RFE: taint sink check for writes through attacker-controlled pointers (CWE-123)",
+   "kind": "rfe",
+   "disposition": "drafting",
+   "affects": [
+    {
+     "suite": "juliet-smoke",
+     "match": {
+      "categories": [
+       "Write-What-Where Condition"
+      ]
+     },
+     "outcome": "FN",
+     "rationale": "recv() writes directly over a struct of pointers, then linkedListPrev->next = linkedListNext writes through the attacker-supplied pointers. recv has no kf model at all, and no checker exists for writing through unknown/attacker-controlled pointers -- strictly deeper than the index-based taint sinks.",
+     "expect": "with 129555 landed plus a new tainted-pointer-write check: 8 FN into TP"
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "infinite-loop-extern-work",
+   "summary": "juliet Infinite Loop: loop bodies call unmodeled externs, and the checker deliberately excludes loops that could do work",
+   "kind": "suite-scope",
+   "disposition": "wontfile",
+   "affects": [
+    {
+     "suite": "juliet-smoke",
+     "match": {
+      "categories": [
+       "Infinite Loop"
+      ]
+     },
+     "outcome": "FN",
+     "rationale": "starts_infinite_loop_p rejects cycles where externally visible work or unknown activity could occur: every juliet loop body calls printIntLine, an extern with no body (io.c blindness). The flag's own documentation gives while (1) do_something () as the intended non-report.",
+     "expect": "no movement; a policy decision to report loops with opaque bodies would turn 6 FN into TP"
+    }
+   ]
+  },
+  {
+   "id": null,
+   "name": "recursion-depth-checker",
+   "summary": "RFE: no analyzer check for unbounded recursion depth / stack exhaustion (CWE-674)",
+   "kind": "rfe",
+   "disposition": "planned",
+   "affects": [
+    {
+     "suite": "juliet-smoke",
+     "match": {
+      "categories": [
+       "Uncontrolled Recursion"
+      ]
+     },
+     "outcome": "FN",
+     "rationale": "the recursion is deep but terminating (stops at level == 0 after ~UINT_MAX levels; Juliet's own comment concedes this), so -Wanalyzer-infinite-recursion correctly stays silent; CWE-674 asks for stack-exhaustion reasoning that does not exist.",
+     "expect": "a stack-depth checker turns the 1 FN into TP"
     }
    ]
   }
