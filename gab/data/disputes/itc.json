@@ -1,0 +1,55 @@
+{
+ "version": 1,
+ "suite": "itc",
+ "notes": "Ground truth gab disputes, per the design in TODO.md; see gab/disputes.py for the semantics (annotate-only: nothing here changes a score). All six entries are one kind-2 family found by the trend-notes prose review of 2026-12-15: ITC's manifest.sarif asserts both a CWE-789 pass expectation ('Memory Allocation with Excessive Size Value') and a fail expectation of a different property at the same site, so any true positive under the fail expectation unavoidably scores as a false positive under the pass expectation. The suite is right under its own property and so is GCC; ITC is a frozen 2016 artifact, so the disagreement is permanent.",
+ "disputes": [
+  {
+   "test": "199284-v1.0.0",
+   "expectation": "CWE-789:pass@memory_allocation_failure.c:184",
+   "kind": "property-dispute",
+   "status": "open",
+   "rationale": "The suite's own manifest.sarif also asserts CWE-476:fail ('NULL Pointer Dereference') at this same line: the code dereferences malloc's return without checking. GCC's -Wanalyzer-possible-null-dereference here is a true positive under that fail expectation, and unavoidably matches this pass expectation's location too. The pass claim (the allocation size is fine) is correct; the finding is correct; the FP verdict is a property collision, not an analyzer error.",
+   "upstream": null
+  },
+  {
+   "test": "199284-v1.0.0",
+   "expectation": "CWE-789:pass@memory_allocation_failure.c:224",
+   "kind": "property-dispute",
+   "status": "open",
+   "rationale": "The suite's own manifest.sarif also asserts CWE-401:fail ('Missing Release of Memory after Effective Lifetime') at this same line, and the leak is real: memory_allocation_failure_007's caller loop runs twice (j <= 1, and buf[j] != NULL always holds), and although func_001 returns the malloc'd pointer and the caller stores it back into the same global, the second iteration's store at this line clobbers the global's only pointer to the FIRST allocation -- the return value on that iteration is the new pointer, not the old one. GCC's -Wanalyzer-malloc-leak ('leak of memory_allocation_failure_007_str_gbl') reports exactly that clobbered value, and is a true positive under the fail expectation; it unavoidably matches this pass expectation's location too. The pass claim (the allocation size is fine) is correct; the finding is correct; the FP verdict is a property collision, not an analyzer error. Verified with a reduced repro under gcc 16.2.1: the diagnostic's event path shows two calls, with the leak firing on the second store.",
+   "upstream": null
+  },
+  {
+   "test": "199284-v1.0.0",
+   "expectation": "CWE-789:pass@memory_allocation_failure.c:291",
+   "kind": "property-dispute",
+   "status": "open",
+   "rationale": "The suite's own manifest.sarif also asserts CWE-401:fail ('Missing Release of Memory after Effective Lifetime') at this same line: buf is reassigned by malloc on every pass of the do-while loop, orphaning the previous allocation. GCC's -Wanalyzer-malloc-leak here is a true positive under that fail expectation, and unavoidably matches this pass expectation's location too. The pass claim (the allocation size is fine) is correct; the finding is correct; the FP verdict is a property collision, not an analyzer error.",
+   "upstream": null
+  },
+  {
+   "test": "199284-v1.0.0",
+   "expectation": "CWE-789:pass@memory_allocation_failure.c:330",
+   "kind": "property-dispute",
+   "status": "open",
+   "rationale": "The suite's own manifest.sarif also asserts CWE-401:fail ('Missing Release of Memory after Effective Lifetime') at this same line: the global is reassigned by malloc on every pass of the do-while loop, orphaning the previous allocation. GCC's -Wanalyzer-malloc-leak here is a true positive under that fail expectation, and unavoidably matches this pass expectation's location too. The pass claim (the allocation size is fine) is correct; the finding is correct; the FP verdict is a property collision, not an analyzer error.",
+   "upstream": null
+  },
+  {
+   "test": "199284-v1.0.0",
+   "expectation": "CWE-789:pass@memory_allocation_failure.c:393",
+   "kind": "property-dispute",
+   "status": "open",
+   "rationale": "The suite's own manifest.sarif also asserts CWE-476:fail ('NULL Pointer Dereference') one line below (line 394): the code dereferences malloc's return without checking. GCC's -Wanalyzer-possible-null-dereference at 394 is a true positive under that fail expectation, and matches this pass expectation too (within the path matching tolerance). The pass claim (the allocation size is fine) is correct; the finding is correct; the FP verdict is a property collision, not an analyzer error.",
+   "upstream": null
+  },
+  {
+   "test": "199284-v1.0.0",
+   "expectation": "CWE-789:pass@memory_allocation_failure.c:431",
+   "kind": "property-dispute",
+   "status": "open",
+   "rationale": "The suite's own manifest.sarif also asserts CWE-476:fail ('NULL Pointer Dereference') ten lines below (line 441): the code dereferences calloc's return without checking. GCC's -Wanalyzer-possible-null-dereference at 441 is a true positive under that fail expectation, and matches this pass expectation too via its event path. The pass claim (the allocation size is fine) is correct; the finding is correct; the FP verdict is a property collision, not an analyzer error.",
+   "upstream": null
+  }
+ ]
+}
