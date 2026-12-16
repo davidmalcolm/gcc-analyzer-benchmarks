@@ -243,8 +243,8 @@
      "suite": null,
      "match": {"rules": ["-Wanalyzer-fd-use-without-check", "-Wanalyzer-write-to-string-literal"]},
      "outcome": "not-scored",
-     "rationale": "every other analyzer warning carries a CWE taxon; these two cost the analyzer credit under any CWE-aware scoring.",
-     "expect": "adding the taxa lets CWE-aware matchers credit affected findings"
+     "rationale": "every other analyzer warning carries a CWE taxon; fd-use-without-check without one costs the analyzer credit under any CWE-aware scoring. Proposed taxon, from the CWE 5.0 catalogue: CWE-252 (Unchecked Return Value) -- the fd is a failure sentinel from an unchecked open/socket/accept, parallel to the analyzer's own CWE-690 for the null-pointer case (690 is a child of 252; the catalogue has no fd-flavoured compound). Write-to-string-literal deliberately gets none: the catalogue models nowhere the program writing its own read-only data (CWE-471 is attacker-modifiable elements; CWE-758 is the UB catch-all), and a 758 tag would actively mis-credit -- its children include CWE-562/587/588, so hierarchy-aware matching would satisfy Return-of-Stack-Address and Fixed-Address expectations with a wholly different defect. Untagged is the honest outcome; the write-to-const sibling is the same class.",
+     "expect": "a CWE-252 taxon lets CWE-aware matchers credit fd-use-without-check findings; where the unchecked return is an fd, juliet's Unchecked Return Value expectations could begin to match"
     }
    ]
   },
