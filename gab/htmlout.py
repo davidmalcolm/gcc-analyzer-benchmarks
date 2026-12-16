@@ -992,6 +992,72 @@ def render_trend(data: dict, notes: Optional[dict] = None,
                 f'<ul class="notes">{"".join(items)}</ul>'
                 "</div></details>")
 
+        # The bug map, rendered as the third annotation layer: known
+        # causes with their per-column state, plus the expect-validation
+        # lines wherever a mapped failure vanishes -- the payoff of the
+        # expect field.  Annotate-only; nothing here changes a number.
+        bm = s.get("bugmap") or {}
+        if bm.get("available"):
+            last = len(labels) - 1
+            cov = bm["coverage"]
+            n_attr = sum(cov[o][last][1] for o in ("FN", "FP"))
+            n_total = sum(cov[o][last][0] for o in ("FN", "FP"))
+            sname = slug(f"trend-{name}")
+            items = []
+            for key, meta in bm["entries"].items():
+                lead = (f'<strong>[{esc(str(key))}]</strong> '
+                        f"{esc(meta['summary'])}")
+                if meta["id"] is not None:
+                    lead += (f' <a href="https://gcc.gnu.org/bugzilla/'
+                             f'show_bug.cgi?id={meta["id"]}">'
+                             f"[PR {meta['id']}]</a>")
+                else:
+                    lead += (f' <span class="muted">[{meta["disposition"]
+                                          or meta["kind"]}]</span>')
+                sub = []
+                for bl in bm["blocks"]:
+                    if bl["entry"] != key:
+                        continue
+                    active_cols = [i for i, st in
+                                   enumerate(bl["states"])
+                                   if st == "active"]
+                    where = (f"active in {trend.col_runs(labels, active_cols)}"
+                             if active_cols else "no longer failing")
+                    names = ", ".join(bl["match_names"][:3])
+                    if len(bl["match_names"]) > 3:
+                        names += ", …"
+                    sub.append(
+                        f"<li>{esc(bl['outcome'])} in {esc(names)}: "
+                        f"{where}; {bl['covered'][last]} covered in "
+                        f"{labels[last]} — expect: "
+                        f"{esc(bl['expect'])}</li>")
+                items.append(
+                    f'<li id="{sname}-cause-{esc(str(key))}">{lead}'
+                    f'<ul>{"".join(sub)}</ul></li>')
+            transitions = []
+            for i in range(1, len(labels)):
+                for bl in bm["blocks"]:
+                    if (bl["states"][i - 1] == "active"
+                            and bl["states"][i] == "stale"):
+                        transitions.append(
+                            f"<li><strong>[{esc(str(bl['entry']))}]"
+                            f"</strong> mapped failures vanished at "
+                            f"{labels[i - 1]} → {labels[i]} — expect: "
+                            f"{esc(bl['expect'])}</li>")
+            n = len(bm["entries"])
+            summary = (f"Known causes ({n} "
+                       f"entr{'y' if n == 1 else 'ies'}; {n_attr} of "
+                       f"{n_total} scored failures attributed in "
+                       f"{labels[last]})")
+            inner.append(
+                f'<details class="sect"><summary>{summary}</summary>'
+                f'<div class="inner">'
+                f'<ul class="notes">{"".join(items)}</ul>'
+                + (f'<p><strong>Expect-validation</strong></p>'
+                   f'<ul class="notes">{"".join(transitions)}</ul>'
+                   if transitions else "")
+                + "</div></details>")
+
         static = len(s["categories"]) - len(movers)
         if len(s["categories"]) == 1:
             # A single category is the suite: the Overall block above
@@ -1014,6 +1080,21 @@ def render_trend(data: dict, notes: Optional[dict] = None,
                               " " + marker_html(
                                   [e["n"] for i, e in
                                    notes_by_cat[cat]]))
+                # Known-cause markers: a category carrying an active
+                # bugmap entry links to its Known-causes entry, the
+                # same way notes markers preview their block.
+                bm_keys = []
+                for bl in (s.get("bugmap") or {}).get("blocks") or []:
+                    if (bl["match_kind"] == "categories"
+                            and cat in bl["match_names"]
+                            and "active" in bl["states"]
+                            and bl["entry"] not in bm_keys):
+                        bm_keys.append(bl["entry"])
+                if bm_keys:
+                    sname = slug(f"trend-{name}")
+                    marker_sup += "".join(
+                        f'<sup><a href="#{sname}-cause-{esc(str(k))}">'
+                        f"[{esc(str(k))}]</a></sup>" for k in bm_keys)
                 inner.append(
                     "<details class=\"sect\">"
                     f"<summary>{esc(cat)} "

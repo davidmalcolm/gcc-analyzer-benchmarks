@@ -103,8 +103,11 @@ class CLITestCase(unittest.TestCase):
         self.assertEqual(p.errors, [], "mismatched tags")
         self.assertEqual(p.stack, [], "unclosed tags")
 
-        # Self-contained: no external resources to go stale.
-        for bad in ("<script", "src=\"http", "href=\"http"):
+        # Self-contained: no external resources to go stale.  A src=
+        # or <script> would fetch at view time and break the page
+        # offline; an href= anchor (bugmap PR links, dispute upstream
+        # links, note URLs) only navigates, so those stay allowed.
+        for bad in ("<script", "src=\"http"):
             self.assertNotIn(bad, text)
 
 

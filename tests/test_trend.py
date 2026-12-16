@@ -278,6 +278,110 @@ class TestNotes(TrendTestCase):
         self.assertIn("not an adjacent pair", out)
 
 
+class TrendBugmapTestCase(CLITestCase):
+    """The bug map annotated onto the trend.
+
+    Run 1 misses miss-silent.c (an FN in the null category, covered
+    by the mapped cause); run 2 detects it, so the cause goes active
+    then stale -- exercising the expect-validation path, which is
+    the payoff of the map's expect field.
+    """
+
+    CAUSE_ID = 424242
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.suite2_root = make_synthetic_suite(cls.tmp / "suite-bm")
+        cls.compiler2 = write_augmented_stub(cls.tmp)
+        (cls.tmp / "cfg-bm").mkdir(exist_ok=True)
+        cls.config2 = make_config(cls.tmp / "cfg-bm", cls.suite2_root,
+                                  cls.compiler2,
+                                  {"stub2": {"cc": str(cls.compiler2),
+                                             "description": "augmented"}})
+        cls.run1 = cls.tmp / "bm-run1"
+        cls.run2 = cls.tmp / "bm-run2"
+        for cfg, tc, out in ((cls.config, "stub", cls.run1),
+                             (cls.config2, "stub2", cls.run2)):
+            run_cli("--config", str(cfg), "run", "-t", tc,
+                    "-s", "synthetic", "-o", str(out), "--force", "-q")
+        cls.bugmap_path = cls.tmp / "bugmap.json"
+        cls.bugmap_path.write_text(json.dumps({
+            "version": 1, "notes": "test",
+            "entries": [{
+                "id": cls.CAUSE_ID,
+                "summary": "test cause: null detection lost",
+                "affects": [{
+                    "suite": "synthetic",
+                    "match": {"categories": ["null"]},
+                    "outcome": "FN",
+                    "rationale": "miss-silent.c goes undetected",
+                    "expect": "fix restores the null-detection",
+                }],
+            }],
+        }), encoding="utf-8")
+
+    def trend(self, *args, with_map=True):
+        env = ({"GAB_BUGMAP_FILE": str(self.bugmap_path)}
+               if with_map else {"GAB_BUGMAP_FILE": "/tmp/none"})
+        with mock.patch.dict("os.environ", env):
+            return run_cli("--config", str(self.config), "trend", *args)
+
+    def test_text_banner_and_expect_validation(self):
+        code, out, err = self.trend(str(self.run1), str(self.run2))
+        self.assertEqual(code, 0, err)
+        # Banner: one entry, and the attribution gap stays visible.
+        self.assertIn("!! known causes: 1 entry; ", out)
+        self.assertIn("0 of 2 scored failure(s) attributed in stub2", out)
+        # The active->stale transition carries the expect text.
+        self.assertIn(f"{self.CAUSE_ID}: mapped failures vanished at "
+                      "stub -> stub2; expect: fix restores the "
+                      "null-detection", out)
+
+    def test_html_known_causes_section(self):
+        code, out, err = self.trend("--format", "html",
+                                    str(self.run1), str(self.run2))
+        self.assertEqual(code, 0, err)
+        self.assert_valid_html(out)
+        self.assertIn("Known causes (1 entry;", out)
+        # Entry line with its BZ link and per-block state range.
+        self.assertIn(f'id="trend-synthetic-cause-{self.CAUSE_ID}"', out)
+        self.assertIn(f"show_bug.cgi?id={self.CAUSE_ID}", out)
+        self.assertIn("active in stub", out)
+        # The vanished-failure payoff, rendered as its own subsection.
+        self.assertIn("Expect-validation", out)
+        self.assertIn("mapped failures vanished at stub → stub2", out)
+        # The null category summary carries a marker linking to it.
+        self.assertIn(f'href="#trend-synthetic-cause-{self.CAUSE_ID}"',
+                      out)
+
+    def test_without_matching_entries_no_section(self):
+        # The committed map mentions no synthetic-suite categories, so
+        # a plain trend run renders no bugmap noise at all.
+        code, out, err = self.trend("--format", "html",
+                                    str(self.run1), str(self.run2),
+                                    with_map=False)
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("Known causes", out)
+
+    def test_json_carries_bugmap(self):
+        code, out, _ = self.trend("--json", str(self.run1),
+                                  str(self.run2))
+        self.assertEqual(code, 0)
+        bm = json.loads(out)["suites"]["synthetic"]["bugmap"]
+        self.assertTrue(bm["available"])
+        self.assertEqual(bm["entries"][str(self.CAUSE_ID)]["summary"],
+                         "test cause: null detection lost")
+        [block] = [b for b in bm["blocks"]
+                   if b["entry"] == self.CAUSE_ID]
+        self.assertEqual(block["states"], ["active", "stale"])
+        self.assertEqual(block["covered"], [1, 0])
+        # run1: miss-silent FN attributed; miss-wrong-place FN and the
+        # clean-noisy FP are not.
+        self.assertEqual(bm["coverage"]["FN"][0], [2, 1])
+        self.assertEqual(bm["coverage"]["FP"][0], [1, 0])
+
+
 class TrendApplyDisputesTestCase(CLITestCase):
     """--apply-disputes: the FP on clean-noisy.c disputed, so the
     applied tables re-score it FP -> TN and a footnote marks the

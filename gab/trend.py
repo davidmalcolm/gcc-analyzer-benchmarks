@@ -30,7 +30,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
-from gab import disputes, scoring
+from gab import bugmap, disputes, scoring
 from gab.runner import is_group, load_group, load_run
 
 
@@ -78,7 +78,7 @@ def _suite_label(manifest: dict, fallback: str) -> str:
     return suite.get("name") or fallback
 
 
-def _entry(manifest: dict, records, matcher_name: str) -> dict:
+def _entry(manifest: dict, records, matcher_name: str, bm=None) -> dict:
     report = scoring.score_variants(records, matcher_name)
     suite = manifest.get("suite") or {}
     adapter = suite.get("adapter") or suite.get("name")
@@ -100,6 +100,14 @@ def _entry(manifest: dict, records, matcher_name: str) -> dict:
     if overlay is not None:
         entry["applied"] = _applied_for(overlay, records, matcher_name,
                                         report)
+    # The bug map is likewise per-suite, matched per column so a
+    # block's state (active here, stale there) can be read as
+    # movement -- annotate-only; nothing here touches a score.
+    if bm is not None:
+        entry["bugmap_match"] = bugmap.match_against(bm, records,
+                                                     matcher_name)
+        entry["bugmap_coverage"] = bugmap.failure_coverage(
+            bm, records, matcher_name)
     return entry
 
 
@@ -181,6 +189,60 @@ def _applied_for(overlay, records, matcher_name: str, report) -> dict:
                             for cat, c in by_category.items()}}
 
 
+def _bugmap_view(bm, suite_name: str, entries: List[dict]) -> dict:
+    """The per-suite view of the bug map, aligned per column.
+
+    {"available": bool,
+     "entries": {key: {"id", "summary", "kind", "disposition"}},
+     "blocks": [{"entry", "outcome", "expect", "role",
+                 "match_kind", "match_names",
+                 "states": [per column], "covered": [per column]}],
+     "coverage": {"FN": [(total, attributed) per column], "FP": ...}}
+
+    Blocks that are unknown in every column (a subset run never
+    consulting them) are omitted, so a suite the map does not
+    mention renders nothing at all.
+    """
+    if bm is None:
+        return {"available": False}
+    blocks_out, entry_meta = [], {}
+    for ent in bm.entries:
+        col_results = [e["bugmap_match"][ent.key] for e in entries]
+        for j, aff in enumerate(ent.affects):
+            if aff.suite is not None and aff.suite != suite_name:
+                continue
+            states = [col[j]["state"] for col in col_results]
+            if all(s == "unknown" for s in states):
+                continue
+            names = (getattr(aff.match, aff.match.kind)
+                     if aff.match.kind in ("categories", "tests", "rules")
+                     else [aff.match.test])
+            blocks_out.append({
+                "entry": ent.key,
+                "outcome": aff.outcome,
+                "expect": aff.expect,
+                "role": aff.role,
+                "match_kind": aff.match.kind,
+                "match_names": names,
+                "states": states,
+                "covered": [len(col[j]["covered"]) for col in col_results],
+            })
+            entry_meta.setdefault(ent.key, {
+                "id": ent.id, "summary": ent.summary, "kind": ent.kind,
+                "disposition": ent.disposition})
+    cov = {"FN": [], "FP": []}
+    for e in entries:
+        c = e.get("bugmap_coverage") or {}
+        for o in ("FN", "FP"):
+            cov[o].append(list(c.get(o) or (0, 0)))
+    return {
+        "available": bool(blocks_out),
+        "entries": entry_meta,
+        "blocks": blocks_out,
+        "coverage": cov,
+    }
+
+
 def collect(run_dirs: Sequence[Path], matcher_name: str) -> dict:
     """Build the trend data model from a series of run directories.
 
@@ -207,6 +269,7 @@ def collect(run_dirs: Sequence[Path], matcher_name: str) -> dict:
     """
     columns: List[dict] = []
     per_col: List[Dict[str, dict]] = []
+    bm = bugmap.load()
     for rd in run_dirs:
         rd = Path(rd)
         suites: Dict[str, dict] = {}
@@ -216,12 +279,12 @@ def collect(run_dirs: Sequence[Path], matcher_name: str) -> dict:
             for name, child in members:
                 manifest, records = load_run(child)
                 suites[_suite_label(manifest, name)] = _entry(
-                    manifest, records, matcher_name)
+                    manifest, records, matcher_name, bm)
         else:
             manifest, records = load_run(rd)
             tc = manifest.get("toolchain") or {}
             name = _suite_label(manifest, rd.name)
-            suites[name] = _entry(manifest, records, matcher_name)
+            suites[name] = _entry(manifest, records, matcher_name, bm)
         columns.append({
             "label": tc.get("name") or rd.name,
             "description": tc.get("version") or "",
@@ -325,6 +388,7 @@ def collect(run_dirs: Sequence[Path], matcher_name: str) -> dict:
             "overall_applied": overall_applied,
             "applied": {"groups": list(groups.values()),
                         "per_column": per_column},
+            "bugmap": _bugmap_view(bm, name, entries),
             "categories": categories,
         }
     return out
@@ -417,6 +481,28 @@ def render_text(data: dict, notes: Optional[dict] = None,
                                f"{col_runs(labels, g['columns'])}: "
                                f"{len(g['tests'])} test(s) re-scored "
                                f"{g['from']} -> {g['to']}")
+            out.append("")
+        bm = s.get("bugmap") or {}
+        if bm.get("available"):
+            last = len(labels) - 1
+            cov = bm["coverage"]
+            n_attr = sum(cov[o][last][1] for o in ("FN", "FP"))
+            n_total = sum(cov[o][last][0] for o in ("FN", "FP"))
+            n_entries = len(bm["entries"])
+            out.append(f"  !! known causes: {n_entries} "
+                       f"{'entry' if n_entries == 1 else 'entries'}; "
+                       f"{n_attr} of {n_total} scored failure(s) "
+                       f"attributed in {labels[last]}")
+            # A mapped failure that vanishes between adjacent columns
+            # is the payoff of the expect field: go validate it.
+            for i in range(1, len(labels)):
+                for bl in bm["blocks"]:
+                    if (bl["states"][i - 1] == "active"
+                            and bl["states"][i] == "stale"):
+                        out.append(f"     - {bl['entry']}: mapped "
+                                   f"failures vanished at "
+                                   f"{labels[i - 1]} -> {labels[i]}; "
+                                   f"expect: {bl['expect']}")
             out.append("")
         header = "| category | " + " | ".join(labels) + " |"
         out.append(header)
