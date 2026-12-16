@@ -29,7 +29,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
-from gab import scoring
+from gab import disputes, scoring
 from gab.runner import is_group, load_group, load_run
 
 
@@ -67,9 +67,46 @@ def _entry(manifest: dict, records, matcher_name: str) -> dict:
     suite = manifest.get("suite") or {}
     return {
         "hash": suite.get("content_hash"),
+        "adapter": suite.get("adapter") or suite.get("name"),
         "overall": _counts_entry(report.overall),
         "by_category": {cat: _counts_entry(c) for cat, c in
                         report.by_category.items()},
+        # Dispute overlays are per-suite, not per-column; loaded
+        # once in collect() below, using this adapter name.
+        # The records are kept for the disputes matching there.
+        "disputes": _disputes_for(manifest, records, matcher_name),
+    }
+
+
+def _disputes_for(manifest: dict, records, matcher_name: str) -> dict:
+    """Load and match the disputes overlay for this suite.
+
+    Returns {"n_active": int, "n_stale": int, "warnings": [...],
+             "entries": [{test, kind, rationale, ...}, ...]}
+    or {"n_active": 0, "n_stale": 0, "warnings": [], "entries": []}
+    when there is no overlay.
+    """
+    suite = manifest.get("suite") or {}
+    adapter = suite.get("adapter") or suite.get("name")
+    overlay = disputes.load_overlay(adapter)
+    if overlay is None:
+        return {"n_active": 0, "n_stale": 0, "warnings": [],
+                "entries": []}
+    m = disputes.match(overlay, records)
+    entries = []
+    for e in m.active:
+        entries.append({
+            "test": e.test,
+            "variant": e.variant,
+            "kind": e.kind,
+            "rationale": e.rationale,
+            "url": e.upstream,
+        })
+    return {
+        "n_active": len(entries),
+        "n_stale": len(m.stale),
+        "warnings": [],
+        "entries": entries,
     }
 
 
@@ -157,6 +194,8 @@ def collect(run_dirs: Sequence[Path], matcher_name: str) -> dict:
         out["suites"][name] = {
             "hashes": hashes,
             "hash_mismatch": len(set(hashes)) > 1,
+            "disputes": entries[0].get("disputes", {}),
+            "adapter": entries[0].get("adapter"),
             "missing": missing,
             "overall": {m: [e["overall"].get(m) for e in entries]
                         for m in METRICS},
@@ -209,6 +248,16 @@ def render_text(data: dict, notes: Optional[dict] = None) -> str:
             note = f"  content {(s['hashes'][0] or '?')[:8]} (consistent)"
         out.append(f"## {name}{note}")
         out.append("")
+        d = s.get("disputes") or {}
+        if d.get("n_active"):
+            out.append(f"  !! {d['n_active']} disputed expectation(s)"
+                       " -- still counted above; disagreements about"
+                       " ground truth, recorded on the side")
+            for e in d.get("entries") or []:
+                out.append(f"     - {e.get('test')}:"
+                           f" {e.get('kind')}:"
+                           f" {(e.get('rationale') or '')[:100]}")
+            out.append("")
         header = "| category | " + " | ".join(labels) + " |"
         out.append(header)
         out.append("|---|" + "---|" * len(labels))

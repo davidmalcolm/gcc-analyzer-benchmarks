@@ -1,0 +1,16 @@
+{
+ "version": 1,
+ "suite": "sard-89",
+ "notes": "Ground truth gab disputes, per the design in TODO.md; see gab/disputes.py for the semantics (annotate-only: nothing here changes a score). The single entry is a kind-2 dispute: the suite is right under its own property and so is GCC. Verified in the cross-version trend run of 2026-12-15 (runs/trends-2026-12-14), stable across GCC 12 through trunk.",
+ "disputes": [
+  {
+   "tests": ["122-v1.0.0"],
+   "variant": null,
+   "expectation": "CWE-119:pass@basic-00002-ok.c:57",
+   "kind": "property-dispute",
+   "status": "open",
+   "rationale": "The suite's pass expectation is about CWE-119 (buffer bounds): reading buf[9] on a 10-element array is within bounds, so no buffer overflow exists. GCC's -Wanalyzer-use-of-uninitialized-value at the same line is also correct: buf is never initialized, so the read genuinely uses an uninitialized value. The suite is right under its own property and so is GCC; nobody will fix this, the disagreement is permanent. The warning has been present since the use-of-uninitialized-value check arrived in GCC 12 and is stable through trunk.",
+   "upstream": null
+  }
+ ]
+}

@@ -721,6 +721,7 @@ def render_trend(data: dict, notes: Optional[dict] = None) -> str:
 
     for name, s in data["suites"].items():
         inner = []
+        d = s.get("disputes") or {}
         if s["hash_mismatch"]:
             inner.append(caveats([
                 "suite content differs between these runs "
@@ -887,6 +888,24 @@ def render_trend(data: dict, notes: Optional[dict] = None) -> str:
             metric_rows(rows, m, m, s["overall"][m], cat=None)
         inner.append(table(header, rows[1:]))
         inner.append(notes_list(None))
+        if d.get("n_active"):
+            items = []
+            for e in d.get("entries") or []:
+                what = (f"{esc(e.get('test') or '?')} "
+                        f"({esc(e.get('kind') or '?')})")
+                body = esc(e.get("rationale") or "")
+                if e.get("url"):
+                    body += (f" <a href=\"{esc(e['url'])}\">"
+                             f"[{_url_label(e['url'])}]</a>")
+                items.append(f"<li><strong>{what}</strong> — {body}</li>")
+            inner.append(
+                f'<details class="sect">'
+                f"<summary>Disputed ground truth "
+                f"({d['n_active']} expectation(s), still counted "
+                f"above)</summary>"
+                f'<div class="inner">'
+                f'<ul class="notes">{"".join(items)}</ul>'
+                "</div></details>")
 
         static = len(s["categories"]) - len(movers)
         if len(s["categories"]) == 1:
