@@ -357,6 +357,11 @@ Medium-term
 * Resource-regression reporting: flag tests whose time or peak RSS moved
   substantially between runs.  Data is captured; nothing consumes it.
 
+* Apply the trend machinery to `gab diff`: a diff IS a two-point trend,
+  so the notes schema (from/to column pair, category annotations,
+  drill-down reports) and the disputes annotations should work there too,
+  rather than the trend command owning them exclusively.
+
 * Database export for historical tracking (bunsen, or just SQLite).  The
   JSONL format was chosen partly for this.
 
