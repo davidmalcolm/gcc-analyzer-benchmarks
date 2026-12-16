@@ -20,7 +20,7 @@ import re
 from datetime import datetime
 from typing import Iterable, List, Optional, Sequence
 
-from gab import cwe as cwedb
+from gab import bugmap, cwe as cwedb
 from gab import markdown
 from gab import trend
 from gab.scoring import category_key
@@ -1376,6 +1376,28 @@ def _diff_body(report, mb: dict, ma: dict, perf_caveats, result_caveats,
             # green, which is precisely backwards.
             tone = ("bad" if d.regressed else
                     "good" if d.improved else "muted")
+            # The cause column attributes the after-verdict when it
+            # is a failure -- "this regression is bug X" -- the same
+            # map the failures command tags with.  A failing
+            # after-verdict with nothing attributed shows the muted
+            # em-dash (the visible gap); a passing after-verdict
+            # shows nothing, since there is nothing to attribute.
+            if d.causes:
+                pieces = []
+                for k in d.causes:
+                    url = bugmap.cause_url(k)
+                    label = esc(bugmap.cause_label(k))
+                    if url:
+                        pieces.append(f'<a href="{esc(url)}">'
+                                      f"[{label}]</a>")
+                    else:
+                        pieces.append(f'<span class="muted">'
+                                      f"[{label}]</span>")
+                cause = " ".join(pieces)
+            elif d.after.outcome in ("FN", "FP"):
+                cause = "<span class=\"muted\">—</span>"
+            else:
+                cause = ""
             findings = "".join(
                 f"<div class=\"{tone}\">- {esc(f.get('rule'))} "
                 f"@{esc(f.get('line'))}</div>" for f in d.gone_findings
@@ -1386,8 +1408,9 @@ def _diff_body(report, mb: dict, ma: dict, perf_caveats, result_caveats,
             rows.append([esc(d.name),
                          f"{esc(d.before.outcome)} &#8594; "
                          f"{esc(d.after.outcome)}",
-                         esc(d.category or ""), findings])
-        out = table(["test", "change", "category", "diagnostics"], rows)
+                         esc(d.category or ""), cause, findings])
+        out = table(["test", "change", "category", "cause",
+                     "diagnostics"], rows)
         if not show_all and len(items) > 50:
             out += (f"<p class=\"muted\">... and {len(items) - 50} more; "
                     f"re-run with --all</p>")
@@ -1487,6 +1510,26 @@ def render_failures(groups, report, manifest: dict, run_dir: str) -> str:
             if e.get("disputed"):
                 truth += (f" <span class=\"alarm\">"
                           f"[disputed: {esc(e['disputed'])}]</span>")
+            # Attribution gets its own column: the map is a
+            # first-class axis, and a visible em-dash where nothing
+            # is attributed keeps the gap from looking like
+            # completeness.  Filed causes read as [PR nnnnnn] and
+            # link straight to Bugzilla; draft names stay muted
+            # text, since there is nothing to link to yet.
+            if e.get("causes"):
+                pieces = []
+                for k in e["causes"]:
+                    url = bugmap.cause_url(k)
+                    label = esc(bugmap.cause_label(k))
+                    if url:
+                        pieces.append(f'<a href="{esc(url)}">'
+                                      f"[{label}]</a>")
+                    else:
+                        pieces.append(f'<span class="muted">'
+                                      f"[{label}]</span>")
+                cause = " ".join(pieces)
+            else:
+                cause = "<span class=\"muted\">—</span>"
             reported = "".join(
                 f"<div>{esc(f['rule'])} @{esc(f['line'])} "
                 f"<span class=\"muted\">{esc(f['message'][:90])}</span></div>"
@@ -1494,13 +1537,14 @@ def render_failures(groups, report, manifest: dict, run_dir: str) -> str:
             ) or "<span class=\"muted\">nothing reported</span>"
             rows.append([
                 f"<span class=\"{cls}\">{esc(e['outcome'])}</span>",
-                esc(e["name"]), truth, reported])
+                esc(e["name"]), truth, cause, reported])
         anchor = slug(category)
         n_fp = sum(1 for e in items if e["outcome"] == "FP")
         n_fn = sum(1 for e in items if e["outcome"] == "FN")
         parts.append(section(
             f"{category} ({n_fp} FP, {n_fn} FN)",
-            table(["", "test", "ground truth", "analyzer said"], rows),
+            table(["", "test", "ground truth", "cause", "analyzer said"],
+                  rows),
             anchor))
         entries.append((anchor, category))
 

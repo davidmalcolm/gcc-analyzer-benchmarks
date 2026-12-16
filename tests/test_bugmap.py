@@ -11,6 +11,7 @@ from unittest import mock
 
 from gab import bugmap, scoring
 from tests.fixtures import make_finding, make_record
+from tests.test_cli import CLITestCase, run_cli
 
 
 def write_map(tmpdir, entries, notes="test"):
@@ -261,6 +262,184 @@ class TestMatching(unittest.TestCase):
         # The FP is scored but no entry covers it: the gap must show.
         self.assertIn("1 scored failure(s) not covered", text)
         self.assertIn("active (1 covered)", text)
+
+
+class FailuresDiffBugmapTestCase(CLITestCase):
+    """The bug map as consumed by `gab failures` and `gab diff`.
+
+    Run 1 misses miss-silent.c (an FN in the null category, covered by
+    the mapped cause); run 2 detects it, so the cause goes active then
+    stale -- exercising the diff's expect-validation caveat.
+    """
+
+    CAUSE_ID = 424242
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        from tests.fixtures import make_config
+        from tests.test_trend import write_augmented_stub
+        cls.compiler2 = write_augmented_stub(cls.tmp)
+        (cls.tmp / "cfg-cons").mkdir(exist_ok=True)
+        # Same suite root for both runs: the diff refuses to compare
+        # runs whose content hashes differ.
+        cls.config2 = make_config(cls.tmp / "cfg-cons", cls.suite_root,
+                                  cls.compiler2,
+                                  {"stub2": {"cc": str(cls.compiler2),
+                                             "description": "augmented"}})
+        cls.run1 = cls.tmp / "cons-run1"
+        cls.run2 = cls.tmp / "cons-run2"
+        for cfg, tc, out in ((cls.config, "stub", cls.run1),
+                             (cls.config2, "stub2", cls.run2)):
+            run_cli("--config", str(cfg), "run", "-t", tc,
+                    "-s", "synthetic", "-o", str(out), "--force", "-q")
+        cls.bugmap_path = cls.tmp / "bugmap.json"
+        cls.bugmap_path.write_text(json.dumps({
+            "version": 1, "notes": "test",
+            "entries": [{
+                "id": cls.CAUSE_ID,
+                "summary": "test cause: null detection lost",
+                "affects": [{
+                    "suite": "synthetic",
+                    "match": {"categories": ["null"]},
+                    "outcome": "FN",
+                    "rationale": "miss-silent.c goes undetected",
+                    "expect": "fix restores the null-detection",
+                }],
+            }],
+        }), encoding="utf-8")
+
+    def _env(self):
+        return {"GAB_BUGMAP_FILE": str(self.bugmap_path)}
+
+    def test_failures_marks_causes(self):
+        with mock.patch.dict("os.environ", self._env()):
+            code, out, err = run_cli("--config", str(self.config),
+                                     "failures", str(self.run1))
+        self.assertEqual(code, 0, err)
+        # The covered FN carries the entry key; the uncovered ones
+        # (miss-wrong-place FN, clean-noisy FP) do not.
+        self.assertIn(f"at line(s) 5 [PR {self.CAUSE_ID}]", out)
+        stray = [l for l in out.splitlines()
+                 if "miss-wrong-place" in l and f"[PR {self.CAUSE_ID}]" in l]
+        self.assertEqual(stray, [])
+        # Banner: the attribution gap stays visible.
+        self.assertIn("attributed: 1 of 3 false results below", out)
+        self.assertIn("2 unattributed", out)
+
+    def test_failures_json_carries_attribution(self):
+        with mock.patch.dict("os.environ", self._env()):
+            code, out, _ = run_cli("--config", str(self.config),
+                                   "failures", "--json", str(self.run1))
+        self.assertEqual(code, 0)
+        d = json.loads(out)
+        self.assertEqual(d["attribution"]["FN"], [2, 1])
+        self.assertEqual(d["attribution"]["FP"], [1, 0])
+        null = d["by_category"]["null"]
+        silenced = [e for e in null if "miss-silent" in e["name"]]
+        self.assertEqual(silenced[0]["causes"], [self.CAUSE_ID])
+
+    def test_failures_html_wellformed_with_causes(self):
+        with mock.patch.dict("os.environ", self._env()):
+            code, out, err = run_cli("--config", str(self.config),
+                                     "failures", "--format", "html",
+                                     str(self.run1))
+        self.assertEqual(code, 0, err)
+        self.assert_valid_html(out)
+        # Attribution has its own column, with [PR nnnnnn] links.
+        self.assertIn("<th>cause</th>", out)
+        self.assertIn(
+            f'<a href="https://gcc.gnu.org/bugzilla/show_bug.cgi'
+            f'?id={self.CAUSE_ID}">[PR {self.CAUSE_ID}]</a>', out)
+
+    def test_diff_caveats(self):
+        with mock.patch.dict("os.environ", self._env()):
+            code, out, err = run_cli("--config", str(self.config),
+                                     "diff", str(self.run1),
+                                     str(self.run2))
+        self.assertEqual(code, 0, err)
+        # Coverage of the after-run, with the gap visible.
+        self.assertIn("known causes: 0 of 2 scored failure(s)", out)
+        # The vanished mapped failure is the expect-validation payoff.
+        self.assertIn(f"bugmap: [{self.CAUSE_ID}] mapped failures "
+                      "vanished at this transition", out)
+        self.assertIn("expect: fix restores the null-detection", out)
+
+    def test_diff_json_carries_caveats(self):
+        with mock.patch.dict("os.environ", self._env()):
+            code, out, _ = run_cli("--config", str(self.config),
+                                   "diff", "--json", str(self.run1),
+                                   str(self.run2))
+        self.assertEqual(code, 0)
+        warnings = json.loads(out)["warnings"]
+        results = [w["message"] for w in warnings
+                   if w["scope"] == "results"]
+        self.assertTrue(any("known causes" in c for c in results))
+        self.assertTrue(any(f"[{self.CAUSE_ID}]" in c and
+                            "expect" in c for c in results))
+
+    def test_diff_regression_carries_cause(self):
+        # Reversed direction: miss-silent TP -> FN, so the after-verdict
+        # is a failure the map attributes.
+        with mock.patch.dict("os.environ", self._env()):
+            code, out, err = run_cli("--config", str(self.config),
+                                     "diff", str(self.run2),
+                                     str(self.run1))
+        # A regression-bearing diff exits 1 by design.
+        self.assertEqual(code, 1, err)
+        self.assertIn(f"miss-silent#CWE-476:fail@miss-silent.c:5"
+                      " TP -> FN", out)
+        self.assertIn(f"null [PR {self.CAUSE_ID}]", out)
+
+    def test_diff_improvement_has_no_cause(self):
+        # FN -> TP: the after-verdict passes, so there is nothing to
+        # attribute and no tag on the movement line.  (A "was:" tag
+        # from the before-run's attribution was tried and reverted:
+        # coarse test-level matches made per-site causal claims the
+        # map cannot support -- e.g. site 700 of ITC 199235 reading
+        # "was: [PR 129579]" when that site was never 129579's.)
+        with mock.patch.dict("os.environ", self._env()):
+            code, out, err = run_cli("--config", str(self.config),
+                                     "diff", str(self.run1),
+                                     str(self.run2))
+        self.assertEqual(code, 0, err)
+        moved = [l for l in out.splitlines() if "miss-silent" in l]
+        self.assertTrue(moved)
+        self.assertNotIn(f"[PR {self.CAUSE_ID}]",
+                         "\n".join(moved))
+
+    def test_diff_html_has_cause_column(self):
+        with mock.patch.dict("os.environ", self._env()):
+            code, out, err = run_cli("--config", str(self.config),
+                                     "diff", "--format", "html",
+                                     str(self.run2), str(self.run1))
+        # A regression-bearing diff exits 1 in every format.
+        self.assertEqual(code, 1, err)
+        self.assert_valid_html(out)
+        self.assertIn("<th>cause</th>", out)
+        self.assertIn(
+            f'<a href="https://gcc.gnu.org/bugzilla/show_bug.cgi'
+            f'?id={self.CAUSE_ID}">[PR {self.CAUSE_ID}]</a>', out)
+
+
+    def test_diff_json_carries_delta_causes(self):
+        with mock.patch.dict("os.environ", self._env()):
+            code, out, _ = run_cli("--config", str(self.config),
+                                   "diff", "--json", str(self.run2),
+                                   str(self.run1))
+        self.assertEqual(code, 1)  # regressions: nonzero by design
+        regressed = json.loads(out)["regressed"]
+        miss = [d for d in regressed if "miss-silent" in d["name"]]
+        self.assertEqual(miss[0]["causes"], [self.CAUSE_ID])
+
+    def test_diff_without_map_no_caveat(self):
+        with mock.patch.dict("os.environ",
+                             {"GAB_BUGMAP_FILE": "/tmp/no-such-bugmap"}):
+            code, out, err = run_cli("--config", str(self.config),
+                                     "diff", str(self.run1),
+                                     str(self.run2))
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("known causes", out)
 
 
 if __name__ == "__main__":

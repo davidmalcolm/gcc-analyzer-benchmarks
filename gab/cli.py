@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from typing import List, Optional
 
-from gab import __version__, diff, disputes, htmlout, model, scoring, timing, trend
+from gab import __version__, bugmap, diff, disputes, htmlout, model, scoring, timing, trend
 from gab.castle_score import castle_score
 from gab.config import (expand, load_config, suite_adapter,
                         suite_options, suite_root)
@@ -1161,9 +1161,10 @@ def _render_diff_text(args, report, mb, ma, perf_caveats, result_caveats,
         print(tint(heading) if tint else c.head(heading))
         limit = len(items) if args.all else 25
         for d in items[:limit]:
+            cause = "".join(f" [{bugmap.cause_label(k)}]" for k in d.causes)
             print(f"  {d.name:<24} "
                   f"{c.outcome(d.before.outcome, d.after.outcome)}"
-                  f"   {d.category or ''}")
+                  f"   {d.category or ''}{cause}")
             if show_findings and args.verbose:
                 # Tint by whether the change was good or bad, not by
                 # whether the finding appeared: a new finding on a
@@ -1299,8 +1300,14 @@ def _disputed_map(manifest: dict):
     return overlay.by_key()
 
 
+def _bugmap_causes(bm, records, matcher_name):
+    """Active bug-map entries for `failures`, keyed the same way as
+    _disputed_map.  See bugmap.causes_against for the semantics."""
+    return bugmap.causes_against(bm, records, matcher_name)
+
+
 def _collect_failures(records, matcher_name, categories, skip_categories,
-                      disputed=None):
+                      disputed=None, causes=None):
     """Group a run's false results by category.
 
     False positives and false negatives are the two shapes of "the
@@ -1324,8 +1331,11 @@ def _collect_failures(records, matcher_name, categories, skip_categories,
         cmds = rec.get("commands") or []
         d = (disputed or {}).get(
             (rec.get("test_case"), rec.get("variant") or "", exp_id))
+        c = (causes or {}).get(
+            (rec.get("test_case"), rec.get("variant") or "", exp_id))
         entry = {
             "disputed": d.kind if d else None,
+            "causes": c or None,
             "name": v.name,
             "outcome": v.outcome,
             "category": v.category,
@@ -1379,10 +1389,12 @@ def _failures_one(args, run_dir: Path) -> int:
         hidden = [c for c in out_of_scope if c not in skip]
         skip += hidden
 
+    bm = bugmap.load()
     try:
-        report, groups = _collect_failures(records, args.match,
-                                           args.category, skip,
-                                           _disputed_map(manifest))
+        report, groups = _collect_failures(
+            records, args.match, args.category, skip,
+            _disputed_map(manifest),
+            _bugmap_causes(bm, records, args.match))
     except KeyError as e:
         _die(str(e))
 
@@ -1400,6 +1412,9 @@ def _failures_one(args, run_dir: Path) -> int:
             "suite": manifest.get("suite", {}),
             "toolchain": manifest.get("toolchain", {}),
             "counts": {"FP": report.overall.FP, "FN": report.overall.FN},
+            "attribution": (bugmap.failure_coverage(bm, records,
+                                                    args.match)
+                            if bm is not None else None),
             "hidden_categories": hidden,
             "by_category": groups,
         }, sys.stdout, indent=2, sort_keys=True)
@@ -1429,6 +1444,13 @@ def _failures_one(args, run_dir: Path) -> int:
     if n_disputed:
         print(c.warn(f"disputed  : {n_disputed} of the false results below "
                      f"carry a dispute (marked); still counted"))
+    n_caused = sum(1 for entries in groups.values()
+                   for e in entries if e.get("causes"))
+    if n_caused:
+        n_all = sum(len(v) for v in groups.values())
+        print(c.dim(f"attributed: {n_caused} of {n_all} false results "
+                    f"below carry known cause(s) (marked); "
+                    f"{n_all - n_caused} unattributed"))
     print()
 
     if not groups:
@@ -1447,6 +1469,10 @@ def _failures_one(args, run_dir: Path) -> int:
                 detail += f" at line(s) {', '.join(map(str, e['lines']))}"
             if e.get("disputed"):
                 detail += f" [disputed: {e['disputed']}]"
+            if e.get("causes"):
+                detail += (" ["
+                           + ", ".join(bugmap.cause_label(k)
+                                       for k in e["causes"]) + "]")
             print(f"  {tag} {e['name']:<22} {detail}")
             if args.verbose:
                 for f in e["findings"]:

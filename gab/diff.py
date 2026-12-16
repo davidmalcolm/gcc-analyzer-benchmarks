@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 import re
 from typing import List, Optional, Sequence, Tuple
 
-from gab import disputes
+from gab import bugmap, disputes
 from gab.scoring import (DEFAULT_MATCHER, MATCHERS, Counts, Report, Verdict,
                          classify, classify_expectation, score)
 
@@ -78,6 +78,9 @@ class TestDelta:
     """The exact command line the 'after' run used, so a regression can
     go straight into a debugger."""
     sarif: Optional[str] = None
+    causes: List = field(default_factory=list)
+    """Bug-map entries attributing the AFTER verdict, when it is a
+    failure: "this regression is bug X" (see bugmap.causes_against)."""
 
     @property
     def status_changed(self) -> bool:
@@ -107,6 +110,7 @@ class TestDelta:
         return {
             "name": self.name,
             "category": self.category,
+            "causes": list(self.causes),
             "before": {"status": self.before.status,
                        "outcome": self.before.outcome},
             "after": {"status": self.after.status,
@@ -643,6 +647,66 @@ def diff_runs(
                     f"(gab score --json 'disputes') before treating it "
                     f"as analyzer change"),
             })
+
+    # The bug map likewise annotates without adjusting: which of the
+    # after-run's failures have known causes, and -- the payoff of the
+    # map's expect field -- which mapped failures vanished at exactly
+    # this transition, so the prediction can be validated against the
+    # movement this report shows.
+    bm = bugmap.load()
+    if bm is not None:
+        recs_b = [r for r in records_before if r["name"] in shared_set]
+        recs_a = [r for r in records_after if r["name"] in shared_set]
+        matched_b = bugmap.match_against(bm, recs_b, matcher_name)
+        matched_a = bugmap.match_against(bm, recs_a, matcher_name)
+        # A suite the map never touches gets no caveat: "0 of N
+        # attributed" is only worth saying when the map is speaking
+        # about this suite at all.
+        touched = any(b["state"] != "unknown"
+                      for blocks in matched_a.values() for b in blocks)
+        if touched:
+            cov = bugmap.failure_coverage(bm, recs_a, matcher_name)
+            n_attr = sum(cov[o][1] for o in ("FN", "FP"))
+            n_total = sum(cov[o][0] for o in ("FN", "FP"))
+            warnings.append({
+                "scope": "results",
+                "message": (
+                    f"known causes: {n_attr} of {n_total} scored "
+                    "failure(s) in the after-run are attributed to "
+                    "gab/data/bugmap.json entries (see gab failures "
+                    "for the per-test markers)"),
+            })
+        for e in bm.entries:
+            blocks_b = matched_b.get(e.key) or []
+            blocks_a = matched_a.get(e.key) or []
+            for j, aff in enumerate(e.affects):
+                if j >= len(blocks_b) or j >= len(blocks_a):
+                    continue
+                if (blocks_b[j]["state"] == "active"
+                        and blocks_a[j]["state"] == "stale"):
+                    warnings.append({
+                        "scope": "results",
+                        "message": (
+                            f"bugmap: [{e.key}] mapped failures "
+                            "vanished at this transition -- expect: "
+                            f"{aff.expect}"),
+                    })
+        # Per-delta attribution: a movement whose after-verdict is a
+        # failure carries the entries that explain it -- "this
+        # regression is bug X" -- the same map the failures command
+        # tags with, applied to the delta rows.
+        causes_map = bugmap.causes_against(bm, recs_a, matcher_name)
+        if causes_map:
+            for d in deltas:
+                if d.after.outcome not in ("FN", "FP"):
+                    continue
+                rec_name, _, eid = d.name.partition("#")
+                rec = after.get(rec_name)
+                if rec is None or not eid:
+                    continue
+                d.causes = causes_map.get(
+                    (rec.get("test_case"), rec.get("variant") or "",
+                     eid), [])
     return DiffReport(
         castle_before=castle_b,
         castle_after=castle_a,

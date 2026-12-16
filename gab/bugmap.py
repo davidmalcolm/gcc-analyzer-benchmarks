@@ -289,6 +289,20 @@ class BugMap:
         return {e.key: e for e in self.entries}
 
 
+def cause_label(key) -> str:
+    """How to show an entry key to a human: BZ numbers read as
+    "PR nnnnnn", local draft names as themselves."""
+    return f"PR {key}" if isinstance(key, int) else str(key)
+
+
+def cause_url(key) -> Optional[str]:
+    """The Bugzilla URL for a filed entry's key, None for drafts
+    (there is nothing to link to until the bug is filed)."""
+    if not isinstance(key, int):
+        return None
+    return f"https://gcc.gnu.org/bugzilla/show_bug.cgi?id={key}"
+
+
 def load(path: Optional[Path] = None) -> Optional[BugMap]:
     """The bug map at PATH (or $GAB_BUGMAP_FILE, or the committed
     default), or None when there is none.  A missing file is normal
@@ -390,6 +404,28 @@ def match_against(bugmap: BugMap, records: Sequence[dict],
                     if aff.suite is None or r.get("suite") == aff.suite]
             blocks.append(_block_result(aff, recs, matcher))
         out[e.key] = blocks
+    return out
+
+
+def causes_against(bugmap: Optional[BugMap], records: Sequence[dict],
+                   matcher_name: str = scoring.DEFAULT_MATCHER) \
+        -> Optional[Dict[tuple, list]]:
+    """Active bug-map entries keyed per failure: (test, variant,
+    expectation id) -> [entry key, ...].  None when there is no map.
+    A failure covered by several entries lists them all -- that is
+    information, not duplication."""
+    if bugmap is None:
+        return None
+    out: Dict[tuple, list] = {}
+    for key, blocks in match_against(bugmap, records,
+                                     matcher_name).items():
+        for b in blocks:
+            if b["outcome"] not in ("FN", "FP") or b["state"] != "active":
+                continue
+            for covered in b["covered"]:
+                lst = out.setdefault(covered, [])
+                if key not in lst:
+                    lst.append(key)
     return out
 
 
