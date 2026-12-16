@@ -94,12 +94,15 @@ Design decisions (2026-12-16 discussion; kept here as the canon):
 
 * **Match grammar.**  A match block is exactly one of: `categories`
   (a list), `tests` (a list), `expectation` (one test + expectation
-  id, the same key form as disputes), or `rules` (analyzer warning
-  names; for causes that are not per-expectation failures).  Names
-  are exact, never globs, so renames surface as stale/unknown rather
-  than silently widening.  Lists consolidate one cause over many
-  artifacts; the same category may appear under several entries when
-  it has several causes -- each appearance carries its own `role`.
+  id, the same key form as disputes), `expectations` (a list of such
+  pairs -- the precise form for causes covering specific sites, so a
+  per-site claim never rides on a coarser match than it can support),
+  or `rules` (analyzer warning names; for causes that are not
+  per-expectation failures).  Names are exact, never globs, so
+  renames surface as stale/unknown rather than silently widening.
+  Lists consolidate one cause over many artifacts; the same category
+  may appear under several entries when it has several causes -- each
+  appearance carries its own `role`.
 
 * **Subagent contract.**  A triage agent reads this file (and the
   disputes overlays) *before* diving, so known causes are not
@@ -160,18 +163,23 @@ class Match:
 
     Exactly one kind: `categories` (suite category names), `tests`
     (test case names), `expectation` (one test plus a content-derived
-    expectation id, as in the disputes overlay), or `rules` (analyzer
-    warning names, for causes that live on findings rather than on
-    expectations).
+    expectation id, as in the disputes overlay), `expectations` (a
+    list of such test/id pairs -- the precise form for entries whose
+    cause covers specific sites rather than a whole test, e.g. the
+    nine expectations a regression actually lost; the list shares one
+    rationale instead of repeating it per single-expectation block),
+    or `rules` (analyzer warning names, for causes that live on
+    findings rather than on expectations).
     """
 
     def __init__(self, d: dict):
-        given = [k for k in ("categories", "tests", "expectation", "rules")
+        given = [k for k in ("categories", "tests", "expectation",
+                             "expectations", "rules")
                  if k in d]
         if len(given) != 1:
             raise BugMapError(
                 f"match must have exactly one of categories/tests/"
-                f"expectation/rules: {d!r}")
+                f"expectation/expectations/rules: {d!r}")
         self.kind = given[0]
         if self.kind in ("categories", "tests", "rules"):
             names = d[self.kind]
@@ -188,12 +196,40 @@ class Match:
                         "so a rename surfaces rather than silently "
                         "widening")
             setattr(self, self.kind, list(names))
+        elif self.kind == "expectations":
+            items = d["expectations"]
+            if not isinstance(items, list) or not items:
+                raise BugMapError(
+                    f"match expectations must be a non-empty list: {d!r}")
+            self.pairs: Dict[str, set] = {}
+            for item in items:
+                test = (item or {}).get("test")
+                eid = (item or {}).get("expectation")
+                if not test or not eid:
+                    raise BugMapError(
+                        f"expectations items need test and expectation: "
+                        f"{item!r}")
+                self.pairs.setdefault(test, set()).add(eid)
         else:
             self.test = d["expectation"].get("test")
             self.expectation = d["expectation"].get("expectation")
             if not self.test or not self.expectation:
                 raise BugMapError(
                     f"expectation match needs test and expectation: {d!r}")
+            self.pairs = {self.test: {self.expectation}}
+
+    @property
+    def names(self) -> list:
+        """A human-readable name list for the matched artifacts:
+        the names themselves for list kinds, the test names for
+        expectation kinds."""
+        if self.kind in ("categories", "tests", "rules"):
+            return list(getattr(self, self.kind))
+        out = []
+        for t in self.pairs:
+            if t not in out:
+                out.append(t)
+        return out
 
 
 class Affects:
@@ -340,7 +376,9 @@ def _block_result(aff: Affects, recs: Sequence[dict], matcher) -> dict:
         elif m.kind == "tests":
             hit = r.get("test_case") in m.tests
         else:
-            hit = r.get("test_case") == m.test
+            # Both expectation kinds: the record's test must be one
+            # the pairs name; per-expectation filtering happens below.
+            hit = r.get("test_case") in m.pairs
         if not hit:
             continue
         present = True
@@ -362,8 +400,9 @@ def _block_result(aff: Affects, recs: Sequence[dict], matcher) -> dict:
             if m.kind == "categories":
                 if (exp.get("category") or rec_cat) not in m.categories:
                     continue
-            elif m.kind == "expectation":
-                if exp.get("id") != m.expectation:
+            elif m.kind in ("expectation", "expectations"):
+                if exp.get("id") not in m.pairs.get(r.get("test_case"),
+                                                    ()):
                     continue
             verdict = scoring.classify_expectation(exp, findings, matcher)
             if verdict == aff.outcome:

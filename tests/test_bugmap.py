@@ -217,6 +217,58 @@ class TestMatching(unittest.TestCase):
         [b] = self._blocks(m, [self.fn_record])
         self.assertEqual(b["state"], "active")
 
+    def test_expectations_match_precise(self):
+        # The list form: several sites under one rationale, without
+        # the coarseness of a tests-level match.
+        m = self._map([category_entry(
+            affects=[{"suite": "synthetic",
+                      "match": {"expectations": [
+                          {"test": "miss-silent",
+                           "expectation": "CWE-401:fail@miss-silent.c:5"}]},
+                      "outcome": "FN", "rationale": "r", "expect": "e"}])])
+        [b] = self._blocks(m, [self.fn_record])
+        self.assertEqual(b["state"], "active")
+        self.assertEqual(b["covered"],
+                         [("miss-silent", "", "CWE-401:fail@miss-silent.c:5")])
+        # Site fixed: the named expectation no longer fails -> stale,
+        # even though the record (and its test) is present.
+        fixed = make_record("miss-silent", vulnerable=True, lines=(5,),
+                            findings=[make_finding(line=5)])
+        [b] = self._blocks(m, [fixed])
+        self.assertEqual(b["state"], "stale")
+        self.assertEqual(b["covered"], [])
+
+    def test_expectations_match_validation(self):
+        for bad in (
+            {"expectations": []},
+            {"expectations": [{"test": "t"}]},
+            {"expectations": [{"test": "t", "expectation": None}]},
+        ):
+            with self.assertRaises(bugmap.BugMapError):
+                self._map([category_entry(
+                    affects=[{"suite": "synthetic", "match": bad,
+                              "outcome": "FN", "rationale": "r",
+                              "expect": "e"}])])
+
+    def test_names_property_covers_all_kinds(self):
+        def match_of(d):
+            mm = self._map([category_entry(
+                affects=[{"suite": "synthetic", "match": d,
+                          "outcome": "FN", "rationale": "r",
+                          "expect": "e"}])])
+            return mm.entries[0].affects[0].match
+        self.assertEqual(match_of({"categories": ["a"]}).names, ["a"])
+        self.assertEqual(match_of({"tests": ["t1", "t2"]}).names,
+                         ["t1", "t2"])
+        self.assertEqual(match_of({"expectation": {"test": "t",
+                                                  "expectation": "e"}})
+                         .names, ["t"])
+        self.assertEqual(
+            match_of({"expectations": [{"test": "t", "expectation": "e1"},
+                                       {"test": "t", "expectation": "e2"},
+                                       {"test": "u", "expectation": "e3"}]})
+            .names, ["t", "u"])
+
     def test_rules_match_any_suite(self):
         m = self._map([category_entry(
             id=None, name="rules-entry",

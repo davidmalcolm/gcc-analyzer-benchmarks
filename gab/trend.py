@@ -214,9 +214,7 @@ def _bugmap_view(bm, suite_name: str, entries: List[dict]) -> dict:
             states = [col[j]["state"] for col in col_results]
             if all(s == "unknown" for s in states):
                 continue
-            names = (getattr(aff.match, aff.match.kind)
-                     if aff.match.kind in ("categories", "tests", "rules")
-                     else [aff.match.test])
+            names = aff.match.names
             blocks_out.append({
                 "entry": ent.key,
                 "outcome": aff.outcome,

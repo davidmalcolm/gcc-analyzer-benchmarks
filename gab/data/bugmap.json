@@ -169,10 +169,21 @@
    "affects": [
     {
      "suite": "itc",
-     "match": {"tests": ["199233-v1.0.0", "199235-v1.0.0"]},
+     "match": {"expectations": [
+      {"test": "199233-v1.0.0", "expectation": "CWE-122:fail@buffer_overrun_dynamic.c:93"},
+      {"test": "199233-v1.0.0", "expectation": "CWE-122:fail@buffer_overrun_dynamic.c:111"},
+      {"test": "199233-v1.0.0", "expectation": "CWE-122:fail@buffer_overrun_dynamic.c:129"},
+      {"test": "199233-v1.0.0", "expectation": "CWE-122:fail@buffer_overrun_dynamic.c:421"},
+      {"test": "199235-v1.0.0", "expectation": "CWE-124:fail@buffer_underrun_dynamic.c:426"},
+      {"test": "199235-v1.0.0", "expectation": "CWE-124:fail@buffer_underrun_dynamic.c:518"},
+      {"test": "199235-v1.0.0", "expectation": "CWE-124:fail@buffer_underrun_dynamic.c:620"},
+      {"test": "199235-v1.0.0", "expectation": "CWE-124:fail@buffer_underrun_dynamic.c:623"},
+      {"test": "199235-v1.0.0", "expectation": "CWE-476:fail@buffer_underrun_dynamic.c:518"}
+     ]},
      "outcome": "FN",
+     "role": "expectation-level match: exactly the nine sites the regression lost, so per-site claims stay honest -- the tests' other FNs are never-detected sites this bug does not explain. The same sites were also FN in gcc10-12 because the analyzer then emitted almost nothing on this suite; active there means never-detected, not 129579-caused.",
      "rationale": "trunk's state merging at loop back-edges got weaker/more lossy for concrete stores; -fno-analyzer-state-merge restores the warnings.",
-     "expect": "fix restores the loop-based OOB detections at those sites (TP up by the 9 emission-shift site losses seen system->trunk)"
+     "expect": "fix restores the loop-based OOB detections at those nine sites"
     }
    ]
   },
