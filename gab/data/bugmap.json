@@ -12,6 +12,7 @@
    "id": 129555,
    "summary": "RFE: more sources of taint",
    "kind": "rfe",
+   "notes": "Risk: enabling the taint state machine can explode state on some inputs (PR analyzer/112528); the gains below assume it stays tractable.",
    "affects": [
     {
      "suite": "juliet-smoke",
@@ -94,6 +95,14 @@
      "outcome": "FN",
      "rationale": "two compounding gaps: strlen-after-memset is not folded (kf.cc:2220) and loop-induction OOB is unprovable even with literal bounds.",
      "expect": "fix plus strlen folding turns up to 6 FN into TP"
+    },
+    {
+     "suite": "sard-89",
+     "match": {"categories": ["(uncategorised)"]},
+     "outcome": "FN",
+     "role": "coarse match: this suite has one category, so the covered count spans all 347 FNs, of which ~312 are this cause",
+     "rationale": "the suite's recall ceiling (60.3%): ~312 of 347 FNs are loop-carried writes (buf[loop_counter] = 'A' in for/while/do-while) where the OOB state only materializes after enough iterations -- the analyzer does not widen or summarize loop trip counts. The mechanism RFE is 109252 (make use of existing GCC loop analysis); this entry is the detection ask. The remaining ~35 FNs (intra-struct field overflows, fgets through FILE*, uninitialized or argv-tainted indices, shmat buffers) stay unattributed.",
+     "expect": "loop widening/summarization turns the ~312 loop-carried FNs into TPs; recall approaches 100% minus the ~35 residual shapes"
     }
    ]
   },
@@ -168,13 +177,27 @@
    ]
   },
   {
+   "id": 106007,
+   "summary": "RFE: analyzer should complain about exec/system/putenv of tainted args",
+   "kind": "rfe",
+   "affects": [
+    {
+     "suite": "juliet-smoke",
+     "match": {"categories": ["OS Command Injection"]},
+     "outcome": "FN",
+     "rationale": "execl(\"/bin/sh\", ..., tainted data, NULL). exec* is not modeled at all, so the check also needs kf-modeling; that detail and the juliet evidence belong in a comment on this bug rather than a new report.",
+     "expect": "with 129555 landed: 8 FN into TP"
+    }
+   ]
+  },
+  {
    "id": null,
    "name": "taint-sink-checks",
    "summary": "RFE: new sinks for taint (tracker draft)",
    "kind": "tracker",
    "disposition": "drafting",
    "affects": [],
-   "notes": "Consolidates three sink-checker RFEs found by the juliet FN triage; Reachable Assertion (CWE-617 assert-as-sink) may join as a fourth child. Tracker entries carry no affects: they cause nothing themselves."
+   "notes": "Consolidates the taint sink-checker RFEs. The exec-args sink is already filed as 106007, so this tracker covers the remaining children only: the format-string sink (tainted-format-string below) and possibly Reachable Assertion (CWE-617 assert-as-sink). Tracker entries carry no affects: they cause nothing themselves."
   },
   {
    "id": null,
@@ -189,23 +212,6 @@
      "match": {"categories": ["Uncontrolled Format String"]},
      "outcome": "FN",
      "rationale": "fprintf(stdout, data) with tainted data; the good sink fprintf(stdout, \"%s\\n\", data) means a plain non-literal-format warning would flag both -- the check must be taint-sensitive.",
-     "expect": "with 129555 landed: 8 FN into TP"
-    }
-   ]
-  },
-  {
-   "id": null,
-   "name": "tainted-exec-args",
-   "blocks": "taint-sink-checks",
-   "summary": "RFE: taint sink check for exec-family arguments (draft)",
-   "kind": "rfe",
-   "disposition": "drafting",
-   "affects": [
-    {
-     "suite": "juliet-smoke",
-     "match": {"categories": ["OS Command Injection"]},
-     "outcome": "FN",
-     "rationale": "execl(\"/bin/sh\", ..., tainted data, NULL); exec* is not modeled at all, so the RFE may need kf-modeling plus the sink check.",
      "expect": "with 129555 landed: 8 FN into TP"
     }
    ]
@@ -243,6 +249,20 @@
    ]
   },
   {
+   "id": 105888,
+   "summary": "RFE: -fanalyzer should complain when an on-stack address escapes/outlives the function",
+   "kind": "rfe",
+   "affects": [
+    {
+     "suite": "juliet-smoke",
+     "match": {"categories": ["Return of Stack Variable Address"]},
+     "outcome": "FN",
+     "rationale": "no at-return analyzer check exists (the middle-end -Wreturn-local-addr would match the exact line but is invisible to the analyzer-only findings stream); the use-site counterpart has its own open RFE, 116006. One variant already emits -Wanalyzer-use-of-pointer-in-stale-stack-frame at the caller (mis-anchored, see the scoring-convention candidates); the other's use-site silence is unexplained.",
+     "expect": "new checker turns up to 2 FN into TP"
+    }
+   ]
+  },
+  {
    "id": null,
    "name": "io-c-blindness",
    "summary": "juliet: flaw dereferences live inside testcasesupport/io.c, which the run does not compile",
@@ -252,7 +272,7 @@
      "suite": "juliet-smoke",
      "match": {"categories": ["Use After Free", "Attempt to Access Child of Non Structure Pointer"]},
      "outcome": "FN",
-     "rationale": "the dangling dereference / member access is inside printLine/printStructLine in io.c; the TU-local analyzer sees only an opaque call. -flto -fanalyzer catches CWE-588 with a matching path -- the concrete LTO-variant motivation.",
+     "rationale": "the dangling dereference / member access is inside printLine/printStructLine in io.c; the TU-local analyzer sees only an opaque call. -flto -fanalyzer catches CWE-588 with a matching path -- the concrete LTO-variant motivation. LTO mode has its own open oddities (94976: SSA names leaking through), which the LTO-variant idea inherits.",
      "expect": "compiling io.c (-flto -fanalyzer or -include io.c) turns up to 14 FN into TP"
     }
    ]
@@ -313,7 +333,7 @@
      "suite": "juliet-smoke",
      "match": {"categories": ["Integer Overflow", "Integer Underflow"]},
      "outcome": "FN",
-     "rationale": "fscanf-seeded char promoted to int, then narrowed back: the arithmetic cannot overflow after promotion, so the flaw is only the implementation-defined narrowing -- not UB as written; no analyzer checker treats it as a defect. The 2026-12-15 FN triage recommends out-of-scope, parallel to numeric truncation.",
+     "rationale": "fscanf-seeded char promoted to int, then narrowed back: the arithmetic cannot overflow after promotion, so the flaw is only the implementation-defined narrowing -- not UB as written; no analyzer checker treats it as a defect. The 2026-12-15 FN triage recommends out-of-scope, parallel to numeric truncation. If kept in scope, detection would additionally depend on 106021 (scanf and cousins as taint sources).",
      "expect": "decision: move both categories to OUT_OF_SCOPE (removing 16 FN), or file a narrowing-conversion checker RFE"
     }
    ]
@@ -361,7 +381,7 @@
      "suite": "itc",
      "match": {"tests": ["199233-v1.0.0"]},
      "outcome": "not-scored",
-     "rationale": "same defect emitted 2-4 times per site from distinct exploded-graph paths; expectation-level verdicts mostly unchanged, so this is diagnostic churn (finding counts inflate; adjacent pass expectations can gain spurious emissions).",
+     "rationale": "same defect emitted 2-4 times per site from distinct exploded-graph paths; expectation-level verdicts mostly unchanged, so this is diagnostic churn (finding counts inflate; adjacent pass expectations can gain spurious emissions). The general duplication phenomenon has a pre-existing report, PR analyzer/109438; this draft is the trunk regression (GCC 16 emitted once, trunk 2-4x) with a mechanism and a reduced repro.",
      "expect": "dedup collapses the finding counts; little score movement expected beyond noise removal"
     }
    ]
@@ -397,7 +417,7 @@
      "suite": "itc",
      "match": {"tests": ["199263-v1.0.0", "199317-v1.0.0", "199236-v1.0.0"]},
      "outcome": "FN",
-     "rationale": "companion note to PR 129579, not a new bug: lost null-argument / uninit / possible-null warnings on loop-written state, each restored by -fno-analyzer-state-merge, each verified on a reduced testcase.",
+     "rationale": "companion note to PR 129579, not a new bug: lost null-argument / uninit / possible-null warnings on loop-written state, each restored by -fno-analyzer-state-merge, each verified on a reduced testcase. Pre-existing open reports of the same mechanism: 118702 and 115089 (uninit FNs without -fno-analyzer-state-merge), 109190 (array initialized by a for loop), 109292 (for-loop iterator FN)",
      "expect": "fix (or the 129579 fix if the mechanism is shared) restores those warnings"
     }
    ]

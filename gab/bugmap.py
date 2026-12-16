@@ -310,7 +310,10 @@ def _block_result(aff: Affects, recs: Sequence[dict], matcher) -> dict:
     for r in recs:
         if r.get("status") == scoring.SKIPPED:
             continue
-        rec_cat = r.get("category")
+        # The same category fallback as scoring.score_variants, so a
+        # suite with unlabelled records (sard-89) matches the same
+        # "(uncategorised)" bucket the trend tables show.
+        rec_cat = r.get("category") or "(uncategorised)"
         if m.kind == "rules":
             for f in r.get("findings") or []:
                 if (f.get("analyzer") and not f.get("meta")
